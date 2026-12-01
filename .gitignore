@@ -1,0 +1,25 @@
+# Go
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# IDE
+.idea/
+.vscode/
+.trae/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local test artifacts
+/tmp/
+/testdata/tmp/
+
+# Interop server generated Python code
+/testdata/interop/server_py/Demo/
+__pycache__/
+*.pyc
