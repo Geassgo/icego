@@ -223,7 +223,7 @@ func (p Proxy) decodeReply(status byte, payload []byte, decode func(*Decoder) er
 		return d.EndEncapsulation()
 
 	case protocol.ReplyUserException:
-		return decodeUserException(p.encoding, payload)
+		return p.decodeUserException(payload)
 
 	case protocol.ReplyObjectNotExist,
 		protocol.ReplyFacetNotExist,
@@ -235,18 +235,37 @@ func (p Proxy) decodeReply(status byte, payload []byte, decode func(*Decoder) er
 	}
 }
 
-// decodeUserException 在 v1 中不生成具体异常类型，只提取类型 ID。
-func decodeUserException(ver EncodingVersion, payload []byte) error {
-	d := NewDecoder(payload, ver)
+// decodeUserException 解码服务端返回的用户异常。
+//
+// 若该类型 ID 已通过 RegisterException 注册，则构造具体 Go 异常并读取字段；
+// 否则返回 UnknownUserException（Reason 为类型 ID）。
+func (p Proxy) decodeUserException(payload []byte) error {
+	d := NewDecoder(payload, p.encoding)
 	if _, err := d.StartEncapsulation(); err != nil {
 		return &UnknownUserException{Reason: "invalid user exception payload"}
 	}
+	// 1.0：先读 sliced 标志（M2 仅支持未切片异常）。
 	if _, err := d.ReadBool(); err != nil {
 		return &UnknownUserException{Reason: "invalid user exception header"}
 	}
 	typeID, err := d.ReadString()
 	if err != nil || typeID == "" {
 		return &UnknownUserException{Reason: "unknown user exception"}
+	}
+	if meta, ok := p.comm.lookupException(typeID); ok {
+		v := meta.New()
+		if v == nil {
+			return &UnknownUserException{Reason: typeID}
+		}
+		if meta.ReadFields != nil {
+			if err := meta.ReadFields(v, d); err != nil {
+				return &UnknownUserException{Reason: typeID}
+			}
+		}
+		if err := d.EndEncapsulation(); err != nil {
+			return &UnknownUserException{Reason: typeID}
+		}
+		return v
 	}
 	return &UnknownUserException{Reason: typeID}
 }

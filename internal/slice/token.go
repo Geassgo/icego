@@ -79,6 +79,8 @@ const (
 	TokenOneway
 	// TokenIdempotent `idempotent`
 	TokenIdempotent
+	// TokenOut `out`（操作 out 参数修饰符）
+	TokenOut
 	// TokenLocal `local`
 	TokenLocal
 	// TokenOptional `optional`（3.4 不支持，v1 解析后报错）
@@ -174,6 +176,7 @@ var tokenKindNames = map[TokenKind]string{
 	TokenThrows:      "throws",
 	TokenOneway:      "oneway",
 	TokenIdempotent:  "idempotent",
+	TokenOut:         "out",
 	TokenLocal:       "local",
 	TokenOptional:    "optional",
 	TokenCompact:     "compact",
@@ -253,6 +256,7 @@ var keywords = map[string]TokenKind{
 	"throws":     TokenThrows,
 	"oneway":     TokenOneway,
 	"idempotent": TokenIdempotent,
+	"out":        TokenOut,
 	"local":      TokenLocal,
 	"optional":   TokenOptional,
 	"compact":    TokenCompact,

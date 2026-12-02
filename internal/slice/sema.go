@@ -144,6 +144,39 @@ func (s *SemanticAnalyzer) checkDefinition(def Definition, moduleName string) {
 		s.checkInterface(d, moduleName)
 	case *Const:
 		s.checkConst(d, moduleName)
+	case *Sequence:
+		s.checkSequenceDecl(d, moduleName)
+	case *Dictionary:
+		s.checkDictionaryDecl(d, moduleName)
+	}
+}
+
+// checkSequenceDecl 检查顶层 sequence 声明。
+func (s *SemanticAnalyzer) checkSequenceDecl(sq *Sequence, mod string) {
+	fqn := mod + "::" + sq.Name
+	if _, exists := s.typeTable[fqn]; exists {
+		s.diag.Errorf(sq.Pos, "duplicate type definition: %s", fqn)
+	}
+	s.typeTable[fqn] = &Declaration{Name: fqn, Kind: DeclType, Node: sq}
+	s.declare(sq.Name, s.typeTable[fqn])
+	if err := s.resolveType(sq.Elem, mod); err != nil {
+		s.diag.Error(sq.Pos, err.Error())
+	}
+}
+
+// checkDictionaryDecl 检查顶层 dictionary 声明。
+func (s *SemanticAnalyzer) checkDictionaryDecl(dd *Dictionary, mod string) {
+	fqn := mod + "::" + dd.Name
+	if _, exists := s.typeTable[fqn]; exists {
+		s.diag.Errorf(dd.Pos, "duplicate type definition: %s", fqn)
+	}
+	s.typeTable[fqn] = &Declaration{Name: fqn, Kind: DeclType, Node: dd}
+	s.declare(dd.Name, s.typeTable[fqn])
+	if err := s.resolveType(dd.Key, mod); err != nil {
+		s.diag.Error(dd.Pos, err.Error())
+	}
+	if err := s.resolveType(dd.Value, mod); err != nil {
+		s.diag.Error(dd.Pos, err.Error())
 	}
 }
 
@@ -309,6 +342,42 @@ func (s *SemanticAnalyzer) resolveType(t *TypeRef, mod string) error {
 }
 
 // —— 作用域辅助 ——
+
+// Lookup 按限定名查找类型声明（限定名不含前导 "::"）。
+//
+// 示例：
+//
+//	if decl, ok := sema.Lookup("Demo::Point"); ok { ... }
+func (s *SemanticAnalyzer) Lookup(fqn string) (*Declaration, bool) {
+	d, ok := s.typeTable[fqn]
+	return d, ok
+}
+
+// NormalizeTypeName 把 TypeRef 中的命名引用规范化为限定名。
+//
+// 规则：
+//   - 去掉前导 "::"；
+//   - 若结果不含 "::"，则优先按当前 module 补齐为 "Module::Name"；
+//   - 否则原样返回（跨 module 引用）。
+func NormalizeTypeName(name, module string) string {
+	if len(name) >= 2 && name[:2] == "::" {
+		name = name[2:]
+	}
+	if !containsDoubleColon(name) && module != "" {
+		return module + "::" + name
+	}
+	return name
+}
+
+// containsDoubleColon 判断字符串中是否含有 "::"。
+func containsDoubleColon(s string) bool {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == ':' && s[i+1] == ':' {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *SemanticAnalyzer) pushScope(sc *Scope) {
 	s.scopes = append(s.scopes, sc)

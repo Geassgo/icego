@@ -143,6 +143,28 @@ type Param struct {
 	NodeBase
 	Type *TypeRef
 	Name string
+	// IsOut 表示该参数由 `out` 修饰，属于输出参数。
+	IsOut bool
+}
+
+// Sequence 表示顶层声明 `sequence<T> Name;`。
+type Sequence struct {
+	NodeBase
+	// Name 序列类型名。
+	Name string
+	// Elem 元素类型。
+	Elem *TypeRef
+}
+
+// Dictionary 表示顶层声明 `dictionary<K, V> Name;`。
+type Dictionary struct {
+	NodeBase
+	// Name 字典类型名。
+	Name string
+	// Key 键类型。
+	Key *TypeRef
+	// Value 值类型。
+	Value *TypeRef
 }
 
 // TypeRef 表示一个类型引用——可能是内建类型名、限定名、或 parameterized。
@@ -177,12 +199,14 @@ const (
 
 // —— 让 Definition 接口正确实现 ——
 
-func (*Const) defNode()     {}
-func (*Struct) defNode()    {}
-func (*Class) defNode()     {}
-func (*Enum) defNode()      {}
-func (*Exception) defNode() {}
-func (*Interface) defNode() {}
+func (*Const) defNode()      {}
+func (*Struct) defNode()     {}
+func (*Class) defNode()      {}
+func (*Enum) defNode()       {}
+func (*Exception) defNode()  {}
+func (*Interface) defNode()  {}
+func (*Sequence) defNode()   {}
+func (*Dictionary) defNode() {}
 
 // NewTypeRefBuiltin 创建内建类型引用。
 func NewTypeRefBuiltin(name string) *TypeRef {

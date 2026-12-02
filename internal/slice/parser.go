@@ -219,6 +219,10 @@ func (p *Parser) parseModule(attrs []string) *Module {
 			mod.Definitions = append(mod.Definitions, p.parseException(attrs))
 		case TokenConst:
 			mod.Definitions = append(mod.Definitions, p.parseConst(attrs))
+		case TokenSequence:
+			mod.Definitions = append(mod.Definitions, p.parseSequenceDecl(attrs))
+		case TokenDictionary:
+			mod.Definitions = append(mod.Definitions, p.parseDictionaryDecl(attrs))
 		case TokenInterface:
 			mod.Definitions = append(mod.Definitions, p.parseInterface(attrs))
 		case TokenRBrace:
@@ -259,6 +263,55 @@ func (p *Parser) parseConst(attrs []string) *Const {
 		p.errorHere("expected const value, got %v", valTok.Kind)
 	}
 	return c
+}
+
+// —— Sequence / Dictionary 顶层声明 ——
+
+// parseSequenceDecl 解析 `sequence<T> Name;`。
+//
+// 示例：
+//
+//	sequence<int> IntSeq;
+func (p *Parser) parseSequenceDecl(attrs []string) *Sequence {
+	p.accept(TokenSequence)
+	p.accept(TokenLt)
+	elem := p.parseTypeRef()
+	p.accept(TokenGt)
+	nameTok := p.consume()
+	if nameTok.Kind != TokenIdent {
+		p.errorHere("expected sequence type name")
+	}
+	p.accept(TokenSemicolon)
+	return &Sequence{
+		NodeBase: NodeBase{Attrs: attrs},
+		Name:     nameTok.Text,
+		Elem:     elem,
+	}
+}
+
+// parseDictionaryDecl 解析 `dictionary<K, V> Name;`。
+//
+// 示例：
+//
+//	dictionary<string, int> StringIntMap;
+func (p *Parser) parseDictionaryDecl(attrs []string) *Dictionary {
+	p.accept(TokenDictionary)
+	p.accept(TokenLt)
+	key := p.parseTypeRef()
+	p.accept(TokenComma)
+	val := p.parseTypeRef()
+	p.accept(TokenGt)
+	nameTok := p.consume()
+	if nameTok.Kind != TokenIdent {
+		p.errorHere("expected dictionary type name")
+	}
+	p.accept(TokenSemicolon)
+	return &Dictionary{
+		NodeBase: NodeBase{Attrs: attrs},
+		Name:     nameTok.Text,
+		Key:      key,
+		Value:    val,
+	}
 }
 
 // —— Struct ——
@@ -467,6 +520,7 @@ func (p *Parser) parseOperation(attrs []string) *Operation {
 	// 参数列表（可为空）
 	for !p.eof() {
 		attrs := p.parseMetadata()
+		isOut := p.accept(TokenOut)
 		tok := p.peekTok()
 		if tok.Kind == TokenRParen {
 			p.consume()
@@ -476,14 +530,18 @@ func (p *Parser) parseOperation(attrs []string) *Operation {
 			tok.Kind == TokenBool || tok.Kind == TokenVoid || tok.Kind == TokenLong || tok.Kind == TokenShort ||
 			tok.Kind == TokenFloat || tok.Kind == TokenByte || tok.Kind == TokenObject ||
 			tok.Kind == TokenSequence || tok.Kind == TokenDictionary {
-			param := &Param{NodeBase: NodeBase{Attrs: attrs}, Type: p.parseTypeRef()}
+			param := &Param{NodeBase: NodeBase{Attrs: attrs}, Type: p.parseTypeRef(), IsOut: isOut}
 			pTok := p.consume()
 			if pTok.Kind != TokenIdent {
 				p.errorHere("expected parameter name")
 			} else {
 				param.Name = pTok.Text
 			}
-			op.InParams = append(op.InParams, param)
+			if isOut {
+				op.OutParams = append(op.OutParams, param)
+			} else {
+				op.InParams = append(op.InParams, param)
+			}
 			// 可选逗号
 			p.accept(TokenComma)
 		} else {

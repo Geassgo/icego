@@ -1,0 +1,310 @@
+/*
+--------------------------------
+@Create 2026/12/02 15:50
+@Author lengpucheng<lpc@hll520.cn>
+@Project icego
+@Version 1.0.0 2026/12/02 15:50
+@Description slice2go 代码生成：类型声明
+--------------------------------
+本文件生成 enum、sequence、dictionary、struct、exception 与 Slice const 的 Go 声明。
+
+映射规则（v1 固定）：
+  - enum      → type Color int32 + const + String()
+  - sequence  → type IntSeq []int32
+  - dictionary→ type StringIntMap map[string]int32
+  - struct    → type Point struct { X int32; Y int32 }
+  - exception → type GreetError struct { ice.UserExceptionBase; Reason string }
+                并实现 Error/IceTypeID
+  - const     → const MaxRetries int32 = 3
+
+exception 的字段按 derived → base 顺序读写，保证与 Ice 1.0 编码一致。
+*/
+
+package gen
+
+import (
+	"strings"
+
+	"github.com/Geassgo/icego/internal/slice"
+)
+
+// emitConsts 生成 Slice const 声明。
+func (g *Generator) emitConsts() {
+	if len(g.mod.Consts) == 0 {
+		return
+	}
+	g.w.Line("// Slice 常量声明。")
+	for _, c := range g.mod.Consts {
+		g.w.Line("const %s %s = %s", Exported(c.Name), g.goType(c.Type), g.constValue(c))
+	}
+	g.w.Blank()
+}
+
+// constValue 返回 const 的 Go 字面量表达式。
+func (g *Generator) constValue(c *slice.IRConst) string {
+	if c.Type != nil && c.Type.Kind == slice.IRTypeNamed && c.Type.DeclKind == slice.IRDeclEnum {
+		return TypeName(c.Type.Name) + Exported(c.Value)
+	}
+	if c.Type != nil && c.Type.Kind == slice.IRTypeBuiltin && c.Type.Name == "string" {
+		return "\"" + c.Value + "\""
+	}
+	if c.Value == "" {
+		return "0"
+	}
+	return c.Value
+}
+
+// emitEnums 生成所有枚举声明与编解码方法。
+func (g *Generator) emitEnums() {
+	for _, e := range g.mod.Enums {
+		name := TypeName(e.Name)
+		g.w.Line("// %s 是 Slice 枚举 %s。", name, e.Name)
+		g.w.Line("type %s int32", name)
+		g.w.Blank()
+		g.w.Line("const (")
+		g.w.In()
+		for _, it := range e.Items {
+			g.w.Line("%s %s = %d", EnumConstName(name, it.Name), name, it.Value)
+		}
+		g.w.Out()
+		g.w.Line(")")
+		g.w.Blank()
+
+		g.w.Line("// String 返回枚举成员的 Slice 名称。")
+		g.w.Line("func (v %s) String() string {", name)
+		g.w.In()
+		g.w.Line("switch v {")
+		for _, it := range e.Items {
+			g.w.Line("case %s:", EnumConstName(name, it.Name))
+			g.w.In()
+			g.w.Line("return %q", it.Name)
+			g.w.Out()
+		}
+		g.w.Line("}")
+		g.w.Line("return \"<unknown>\"")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+
+		g.w.Line("// IceMarshal 按枚举宽度 %d 字节写入。", e.Width)
+		g.w.Line("func (v %s) IceMarshal(e *ice.Encoder) error {", name)
+		g.w.In()
+		g.w.Line("return e.WriteEnum(int32(v), %d)", e.Width)
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+
+		g.w.Line("// IceUnmarshal 按枚举宽度 %d 字节读取。", e.Width)
+		g.w.Line("func (v *%s) IceUnmarshal(d *ice.Decoder) error {", name)
+		g.w.In()
+		g.w.Line("raw, err := d.ReadEnum(%d)", e.Width)
+		g.w.Line("if err != nil {")
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("*v = %s(raw)", name)
+		g.w.Line("return nil")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+	}
+}
+
+// emitSequences 生成顶层 sequence 声明与编解码方法。
+func (g *Generator) emitSequences() {
+	for _, s := range g.mod.Sequences {
+		name := TypeName(s.Name)
+		g.w.Line("// %s 是 Slice sequence %s。", name, s.Name)
+		g.w.Line("type %s %s", name, g.goType(&slice.IRType{Kind: slice.IRTypeSequence, Elem: s.Elem}))
+		g.w.Blank()
+		g.w.Line("// IceMarshal 写入长度前缀与全部元素。")
+		g.w.Line("func (v *%s) IceMarshal(e *ice.Encoder) error {", name)
+		g.w.In()
+		g.w.Line("if err := e.WriteSize(len(*v)); err != nil {")
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("for i := 0; i < len(*v); i++ {")
+		g.w.In()
+		g.emitWriteValue(s.Elem, "(*v)[i]")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("return nil")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+		g.w.Line("// IceUnmarshal 读取长度前缀与全部元素。")
+		g.w.Line("func (v *%s) IceUnmarshal(d *ice.Decoder) error {", name)
+		g.w.In()
+		g.w.Line("var err error")
+		g.w.Line("_ = err")
+		g.w.Line("var n int")
+		g.emitAssignGuard("n", "d.ReadSequenceSize()")
+		g.w.Line("*v = make(%s, n)", name)
+		g.w.Line("for i := 0; i < n; i++ {")
+		g.w.In()
+		g.emitReadValue(s.Elem, "(*v)[i]")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("return nil")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+	}
+}
+
+// emitDictionaries 生成顶层 dictionary 声明与编解码方法。
+func (g *Generator) emitDictionaries() {
+	for _, d := range g.mod.Dictionaries {
+		name := TypeName(d.Name)
+		g.w.Line("// %s 是 Slice dictionary %s。", name, d.Name)
+		g.w.Line("type %s %s", name, g.goType(&slice.IRType{Kind: slice.IRTypeDictionary, Key: d.Key, Value: d.Value}))
+		g.w.Blank()
+		g.w.Line("// IceMarshal 写入长度前缀与全部键值对。")
+		g.w.Line("func (v *%s) IceMarshal(e *ice.Encoder) error {", name)
+		g.w.In()
+		g.w.Line("if err := e.WriteSize(len(*v)); err != nil {")
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("for k, val := range *v {")
+		g.w.In()
+		g.emitWriteValue(d.Key, "k")
+		g.emitWriteValue(d.Value, "val")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("return nil")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+		g.w.Line("// IceUnmarshal 读取长度前缀与全部键值对。")
+		g.w.Line("func (v *%s) IceUnmarshal(d *ice.Decoder) error {", name)
+		g.w.In()
+		g.w.Line("var err error")
+		g.w.Line("_ = err")
+		g.w.Line("var n int")
+		g.emitAssignGuard("n", "d.ReadSequenceSize()")
+		g.w.Line("*v = make(%s, n)", name)
+		g.w.Line("for i := 0; i < n; i++ {")
+		g.w.In()
+		g.w.Line("var k %s", g.goType(d.Key))
+		g.emitReadValue(d.Key, "k")
+		g.w.Line("var val %s", g.goType(d.Value))
+		g.emitReadValue(d.Value, "val")
+		g.w.Line("(*v)[k] = val")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("return nil")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+	}
+}
+
+// emitStructs 生成 struct 声明与编解码方法。
+func (g *Generator) emitStructs() {
+	for _, s := range g.mod.Structs {
+		name := TypeName(s.Name)
+		g.w.Line("// %s 是 Slice struct %s。", name, s.Name)
+		g.w.Line("type %s struct {", name)
+		g.w.In()
+		for _, f := range s.Fields {
+			g.w.Line("// %s 对应 Slice 字段 %s。", Exported(f.Name), f.Name)
+			g.w.Line("%s %s", Exported(f.Name), g.goType(f.Type))
+		}
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+		g.emitMarshalMethod(name, s.Fields)
+		g.emitUnmarshalMethod(name, s.Fields)
+	}
+}
+
+// emitExceptions 生成 exception 声明与编解码方法。
+func (g *Generator) emitExceptions() {
+	for _, e := range g.mod.Exceptions {
+		name := TypeName(e.Name)
+		g.w.Line("// %s 是 Slice exception %s。", name, e.Name)
+		g.w.Line("type %s struct {", name)
+		g.w.In()
+		if parent := g.exceptionByID(e.Extends); parent != nil {
+			// 嵌入父异常，字段可通过提升字段访问。
+			g.w.Line("%s", TypeName(parent.Name))
+		} else {
+			g.w.Line("ice.UserExceptionBase")
+		}
+		for _, f := range e.Fields {
+			g.w.Line("// %s 对应 Slice 字段 %s。", Exported(f.Name), f.Name)
+			g.w.Line("%s %s", Exported(f.Name), g.goType(f.Type))
+		}
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+
+		g.w.Line("// Error 实现 error 接口。")
+		g.w.Line("func (e *%s) Error() string {", name)
+		g.w.In()
+		if reason := stringReasonField(e, g); reason != "" {
+			g.w.Line("return %q + e.%s", sliceTypeName(e.Name)+": ", reason)
+		} else {
+			g.w.Line("return %q", sliceTypeName(e.Name))
+		}
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+
+		g.w.Line("// IceTypeID 返回 Slice 类型 ID。")
+		g.w.Line("func (e *%s) IceTypeID() string { return %s }", name, TypeIDConstName(name))
+		g.w.Blank()
+
+		fields := g.exceptionFieldChain(e)
+		g.emitMarshalMethod(name, fields)
+		g.emitUnmarshalMethod(name, fields)
+	}
+}
+
+// sliceTypeName 把 "Demo::GreetError" 转为 "Demo.GreetError"。
+func sliceTypeName(fqn string) string {
+	return strings.ReplaceAll(fqn, "::", ".")
+}
+
+// stringReasonField 返回名为 reason 的 string 字段的 Go 名；不存在返回空串。
+func stringReasonField(e *slice.IRException, g *Generator) string {
+	for _, f := range e.Fields {
+		if f.Name == "reason" && f.Type != nil && f.Type.Kind == slice.IRTypeBuiltin && f.Type.Name == "string" {
+			return Exported(f.Name)
+		}
+	}
+	return ""
+}
+
+// exceptionFieldChain 返回异常的字段链（自身在前，基类在后）。
+func (g *Generator) exceptionFieldChain(e *slice.IRException) []*slice.IRField {
+	out := make([]*slice.IRField, 0, len(e.Fields))
+	out = append(out, e.Fields...)
+	visited := map[int]bool{e.ID: true}
+	cur := e.Extends
+	for cur >= 0 && !visited[cur] {
+		visited[cur] = true
+		parent := g.exceptionByID(cur)
+		if parent == nil {
+			break
+		}
+		out = append(out, parent.Fields...)
+		cur = parent.Extends
+	}
+	return out
+}
+
+// exceptionByID 按全局声明 ID 查找异常 IR。
+func (g *Generator) exceptionByID(id int) *slice.IRException {
+	for _, e := range g.mod.Exceptions {
+		if e.ID == id {
+			return e
+		}
+	}
+	return nil
+}

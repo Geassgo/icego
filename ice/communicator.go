@@ -77,6 +77,11 @@ type Communicator struct {
 	mu     sync.Mutex
 	conns  map[string]*Connection
 	closed bool
+
+	// exceptions 用户异常元数据表：type ID → 构造函数与字段读取函数。
+	exceptions map[string]ExceptionMeta
+	// values Slice class 元数据表：type ID → 构造函数与字段读取函数。
+	values map[string]ValueMeta
 }
 
 // NewCommunicator 创建 Communicator。
@@ -131,6 +136,8 @@ func NewCommunicator(opts ...Option) (*Communicator, error) {
 		connectTimeout:     props.GetDuration("Ice.ConnectTimeout", 10*time.Second),
 		invocationTimeout:  props.GetDuration("Ice.InvocationTimeout", 0),
 		conns:              make(map[string]*Connection),
+		exceptions:         make(map[string]ExceptionMeta),
+		values:             make(map[string]ValueMeta),
 	}
 	return c, nil
 }

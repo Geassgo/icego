@@ -4,7 +4,7 @@ IceGo 是 [ZeroC Ice](https://zeroc.com/ice) 的 Go 语言实现，目标是填�
 
 v1 聚焦**客户端**：提供 `slice2go` 编译器与 Go 运行时，最低兼容 **Ice 3.4**（Ice Protocol 1.0 / Ice Encoding 1.0）。同一套实现也可调用 Ice 3.5～3.8 的服务端（使用 1.0 编码）。
 
-> 当前状态：M1 已完成（Ice 1.0 协议头、TCP 连接、ValidateConnection、内建操作与互操作测试）。
+> 当前状态：M2 已完成（Slice 前端、`slice2go` 基础类型生成与类型化 Proxy；class 对象图在 M3）。
 
 ## 兼容范围
 
@@ -56,9 +56,9 @@ docs/design.md     设计与实施方案
 ## 开发里程碑
 
 - [x] 设计基线（协议、编码、API、生成规则）
-- [ ] M0：编码内核 + Slice 前端
+- [x] M0：编码内核 + Slice 前端
 - [x] M1：Ice 1.0 协议 + TCP + `ice_ping` / `ice_invoke`
-- [ ] M2：`slice2go` 基础类型 + 类型化 Proxy
+- [x] M2：`slice2go` 基础类型 + 类型化 Proxy
 - [ ] M3：class 对象图、异常、Proxy 参数
 - [ ] M4：TLS、压缩、超时与 Ice 3.4 兼容矩阵
 - [ ] M5：encoding 1.1、UDP、Locator/Glacier2、服务端（后续）
