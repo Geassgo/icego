@@ -15,8 +15,8 @@
   - 预定义标识符：Ice 内建类型、bool/float/int/double/string 等
 
 Slice 3.4 关键字（全部小写）：
-  module interface struct class enum sequence dictionary exception const
-  extends throws oneway idempotent local optional compact
+  module interface struct class abstract enum sequence dictionary exception
+  const extends throws oneway idempotent local optional compact
   true false void
   bool byte short int long float double string Object
   #include（预处理指令，不作为 token）
@@ -61,6 +61,8 @@ const (
 	TokenStruct
 	// TokenClass `class`
 	TokenClass
+	// TokenAbstract `abstract`（仅用于 abstract class）
+	TokenAbstract
 	// TokenEnum `enum`
 	TokenEnum
 	// TokenSequence `sequence`
@@ -145,6 +147,8 @@ const (
 	TokenGt
 	// TokenQuestion `?`
 	TokenQuestion
+	// TokenStar `*`（interface/proxy 类型后缀，如 `Greeter*`）
+	TokenStar
 	// TokenAt `@`（注释标记，解析到 [comment] 形式的 metadata）
 	TokenAt
 	// TokenArrow `->` （v1 不支持，预留给 1.1 特性）
@@ -167,6 +171,7 @@ var tokenKindNames = map[TokenKind]string{
 	TokenInterface:   "interface",
 	TokenStruct:      "struct",
 	TokenClass:       "class",
+	TokenAbstract:    "abstract",
 	TokenEnum:        "enum",
 	TokenSequence:    "sequence",
 	TokenDictionary:  "dictionary",
@@ -206,6 +211,7 @@ var tokenKindNames = map[TokenKind]string{
 	TokenLt:          "'<'",
 	TokenGt:          "'>'",
 	TokenQuestion:    "'?'",
+	TokenStar:        "'*'",
 	TokenAt:          "'@'",
 	TokenArrow:       "'->'",
 	TokenError:       "error",
@@ -247,6 +253,7 @@ var keywords = map[string]TokenKind{
 	"interface":  TokenInterface,
 	"struct":     TokenStruct,
 	"class":      TokenClass,
+	"abstract":   TokenAbstract,
 	"enum":       TokenEnum,
 	"sequence":   TokenSequence,
 	"dictionary": TokenDictionary,

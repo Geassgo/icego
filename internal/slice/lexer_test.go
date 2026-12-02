@@ -23,10 +23,10 @@ import (
 
 // TestLexKeywords 验证所有 Slice 3.4 关键字都能被正确识别。
 func TestLexKeywords(t *testing.T) {
-	src := "module interface struct class enum sequence dictionary exception const extends throws oneway idempotent local optional compact true false void bool byte short int long float double string Object"
+	src := "module interface struct class abstract enum sequence dictionary exception const extends throws oneway idempotent local optional compact true false void bool byte short int long float double string Object"
 	l := NewLexer("test.ice", []byte(src))
 	expected := []TokenKind{
-		TokenModule, TokenInterface, TokenStruct, TokenClass, TokenEnum,
+		TokenModule, TokenInterface, TokenStruct, TokenClass, TokenAbstract, TokenEnum,
 		TokenSequence, TokenDictionary, TokenException, TokenConst,
 		TokenExtends, TokenThrows, TokenOneway, TokenIdempotent,
 		TokenLocal, TokenOptional, TokenCompact, TokenTrue, TokenFalse,

@@ -101,6 +101,7 @@ type Communicator struct {
 // 默认值：
 //   - Ice.Default.Host = localhost
 //   - Ice.Default.Port = 10000
+//   - Ice.Default.Protocol = tcp
 //   - Ice.MessageSizeMax = 1024 (KB)
 //   - Ice.ConnectTimeout = 10000 ms
 //   - Ice.InvocationTimeout = 0（不限制）
@@ -120,6 +121,7 @@ func NewCommunicator(opts ...Option) (*Communicator, error) {
 	props := NewProperties()
 	props.Set("Ice.Default.Host", "localhost")
 	props.Set("Ice.Default.Port", "10000")
+	props.Set("Ice.Default.Protocol", "tcp")
 	props.Set("Ice.MessageSizeMax", "1024")
 	props.Set("Ice.ConnectTimeout", "10000")
 	props.Set("Ice.InvocationTimeout", "0")

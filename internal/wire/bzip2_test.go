@@ -17,6 +17,7 @@ package wire
 
 import (
 	"bytes"
+	"encoding/binary"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,10 @@ func TestCompressRoundTrip(t *testing.T) {
 		compressed, err := Compress(want)
 		if err != nil {
 			t.Fatalf("Compress(%d bytes): %v", len(want), err)
+		}
+		// 长度字段是“消息头 + 消息体”的总长度。
+		if size := binary.LittleEndian.Uint32(compressed[:4]); int(size) != len(want)+14 {
+			t.Fatalf("uncompressed size = %d, want %d", size, len(want)+14)
 		}
 		got, err := Decompress(compressed, 1<<20)
 		if err != nil {

@@ -396,9 +396,10 @@ func (g *Generator) emitExceptions() {
 		g.w.Line("func (e *%s) IceTypeID() string { return %s }", name, TypeIDConstName(name))
 		g.w.Blank()
 
-		fields := g.exceptionFieldChain(e)
-		g.emitMarshalMethod(name, fields)
-		g.emitUnmarshalMethod(name, fields)
+		levels := g.exceptionLevels(e)
+		g.emitExceptionMarshal(name, levels)
+		g.emitExceptionUnmarshal(name, levels)
+		g.emitExceptionIceBase(name, levels)
 	}
 }
 
@@ -417,10 +418,9 @@ func stringReasonField(e *slice.IRException, g *Generator) string {
 	return ""
 }
 
-// exceptionFieldChain 返回异常的字段链（自身在前，基类在后）。
-func (g *Generator) exceptionFieldChain(e *slice.IRException) []*slice.IRField {
-	out := make([]*slice.IRField, 0, len(e.Fields))
-	out = append(out, e.Fields...)
+// exceptionLevels 返回异常层级（自身在前，基类在后）。
+func (g *Generator) exceptionLevels(e *slice.IRException) []*slice.IRException {
+	out := []*slice.IRException{e}
 	visited := map[int]bool{e.ID: true}
 	cur := e.Extends
 	for cur >= 0 && !visited[cur] {
@@ -429,10 +429,183 @@ func (g *Generator) exceptionFieldChain(e *slice.IRException) []*slice.IRField {
 		if parent == nil {
 			break
 		}
-		out = append(out, parent.Fields...)
+		out = append(out, parent)
 		cur = parent.Extends
 	}
 	return out
+}
+
+// exceptionLevelPath 返回访问某一层字段的 Go 表达式前缀。
+//
+// 例如 Derived→Base→Root 的 Root 层前缀为 "x.Base.Root"（Derived 匿名嵌入 Base，
+// Base 匿名嵌入 Root）。levels[0] 是异常自身，因此从下标 1 开始拼接。
+func (g *Generator) exceptionLevelPath(levels []*slice.IRException, index int) string {
+	path := "x"
+	for i := 1; i <= index; i++ {
+		path += "." + TypeName(levels[i].Name)
+	}
+	return path
+}
+
+// typeUsesClasses 判断类型是否包含 class（直接、sequence/dictionary 元素或 struct 字段）。
+func (g *Generator) typeUsesClasses(t *slice.IRType) bool {
+	return g.typeUsesClassesVisited(t, map[int]bool{})
+}
+
+// typeUsesClassesVisited 递归判断类型是否包含 class，seen 防止 struct 循环引用。
+func (g *Generator) typeUsesClassesVisited(t *slice.IRType, seen map[int]bool) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Kind {
+	case slice.IRTypeSequence:
+		return g.typeUsesClassesVisited(t.Elem, seen)
+	case slice.IRTypeDictionary:
+		return g.typeUsesClassesVisited(t.Key, seen) || g.typeUsesClassesVisited(t.Value, seen)
+	case slice.IRTypeNamed:
+		switch t.DeclKind {
+		case slice.IRDeclClass:
+			return true
+		case slice.IRDeclStruct:
+			if seen[t.DeclID] {
+				return false
+			}
+			seen[t.DeclID] = true
+			for _, s := range g.mod.Structs {
+				if s.ID != t.DeclID {
+					continue
+				}
+				for _, f := range s.Fields {
+					if g.typeUsesClassesVisited(f.Type, seen) {
+						return true
+					}
+				}
+			}
+		case slice.IRDeclSequence:
+			for _, s := range g.mod.Sequences {
+				if s.ID == t.DeclID {
+					return g.typeUsesClassesVisited(s.Elem, seen)
+				}
+			}
+		case slice.IRDeclDictionary:
+			for _, d := range g.mod.Dictionaries {
+				if d.ID == t.DeclID {
+					return g.typeUsesClassesVisited(d.Key, seen) ||
+						g.typeUsesClassesVisited(d.Value, seen)
+				}
+			}
+		}
+	}
+	return false
+}
+
+// exceptionUsesClasses 判断异常层级中是否出现 class 字段。
+func (g *Generator) exceptionUsesClasses(levels []*slice.IRException) bool {
+	for _, level := range levels {
+		for _, f := range level.Fields {
+			if g.typeUsesClasses(f.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// emitExceptionMarshal 生成按 derived → base 逐层 slice 的 IceMarshal。
+//
+// usesClasses 根据字段类型静态确定：包含 class 时为 true，
+// 由 Encoder.EndEncapsulation 随后写出对象表。
+func (g *Generator) emitExceptionMarshal(name string, levels []*slice.IRException) {
+	usesClasses := g.exceptionUsesClasses(levels)
+	g.w.Line("// IceMarshal 按 Ice 1.0 写入异常（usesClasses=%t）。", usesClasses)
+	g.w.Line("func (x *%s) IceMarshal(e *ice.Encoder) error {", name)
+	g.w.In()
+	g.w.Line("if err := e.WriteBool(%t); err != nil {", usesClasses)
+	g.w.In()
+	g.w.Line("return err")
+	g.w.Out()
+	g.w.Line("}")
+	for i, level := range levels {
+		g.w.Line("if err := e.StartSlice(%s); err != nil {", TypeIDConstName(TypeName(level.Name)))
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+		path := g.exceptionLevelPath(levels, i)
+		for _, f := range level.Fields {
+			g.emitWriteValue(f.Type, path+"."+Exported(f.Name))
+		}
+		g.w.Line("if err := e.EndSlice(); err != nil {")
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+	}
+	g.w.Line("return nil")
+	g.w.Out()
+	g.w.Line("}")
+	g.w.Blank()
+}
+
+// emitExceptionUnmarshal 生成按 derived → base 逐层读取的 IceUnmarshal。
+func (g *Generator) emitExceptionUnmarshal(name string, levels []*slice.IRException) {
+	g.w.Line("// IceUnmarshal 按 Ice 1.0 读取异常层级。")
+	g.w.Line("func (x *%s) IceUnmarshal(d *ice.Decoder) error {", name)
+	g.w.In()
+	g.w.Line("if _, err := d.ReadBool(); err != nil {")
+	g.w.In()
+	g.w.Line("return err")
+	g.w.Out()
+	g.w.Line("}")
+	for i, level := range levels {
+		if i == 0 {
+			g.w.Line("typeID, err := d.StartSlice()")
+		} else {
+			g.w.Line("typeID, err = d.StartSlice()")
+		}
+		g.w.Line("if err != nil {")
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("if typeID == %s {", TypeIDConstName(TypeName(level.Name)))
+		g.w.In()
+		path := g.exceptionLevelPath(levels, i)
+		for _, f := range level.Fields {
+			g.emitReadValue(f.Type, path+"."+Exported(f.Name))
+		}
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Line("if err := d.EndSlice(); err != nil {")
+		g.w.In()
+		g.w.Line("return err")
+		g.w.Out()
+		g.w.Line("}")
+	}
+	g.w.Line("return nil")
+	g.w.Out()
+	g.w.Line("}")
+	g.w.Blank()
+}
+
+// emitExceptionIceBase 生成按类型 ID 返回嵌入基类异常的 IceBase。
+func (g *Generator) emitExceptionIceBase(name string, levels []*slice.IRException) {
+	g.w.Line("// IceBase 返回类型 ID 对应的嵌入基类异常；不存在时返回 nil。")
+	g.w.Line("func (x *%s) IceBase(typeID string) ice.UserException {", name)
+	g.w.In()
+	g.w.Line("if typeID == %s {", TypeIDConstName(name))
+	g.w.In()
+	g.w.Line("return x")
+	g.w.Out()
+	g.w.Line("}")
+	if len(levels) > 1 {
+		g.w.Line("return x.%s.IceBase(typeID)", TypeName(levels[1].Name))
+	} else {
+		g.w.Line("return nil")
+	}
+	g.w.Out()
+	g.w.Line("}")
+	g.w.Blank()
 }
 
 // exceptionByID 按全局声明 ID 查找异常 IR。

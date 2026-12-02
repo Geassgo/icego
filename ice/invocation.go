@@ -253,38 +253,79 @@ func (p Proxy) decodeReply(status byte, payload []byte, decode func(*Decoder) er
 
 // decodeUserException 解码服务端返回的用户异常。
 //
-// 若该类型 ID 已通过 RegisterException 注册，则构造具体 Go 异常并读取字段；
-// 否则返回 UnknownUserException（Reason 为类型 ID）。
+// Ice 1.0 格式：
+//
+//	bool usesClasses
+//	逐层 slice（derived → base）：typeID string + int32 字节数 + 本层字段
+//	usesClasses 为 true 时，随后是 class 对象表
+//
+// 若首个类型 ID 未注册，返回 UnknownUserException。
 func (p Proxy) decodeUserException(payload []byte) error {
 	d := NewDecoder(payload, p.encoding)
 	d.SetCommunicator(p.comm)
 	if _, err := d.StartEncapsulation(); err != nil {
 		return &UnknownUserException{Reason: "invalid user exception payload"}
 	}
-	// 1.0：先读 sliced 标志（M2 仅支持未切片异常）。
-	if _, err := d.ReadBool(); err != nil {
+	if p.comm == nil {
+		return &UnknownUserException{Reason: "no communicator for user exception"}
+	}
+
+	usesClasses, err := d.ReadBool()
+	if err != nil {
 		return &UnknownUserException{Reason: "invalid user exception header"}
 	}
-	typeID, err := d.ReadString()
+
+	typeID, err := d.StartSlice()
 	if err != nil || typeID == "" {
 		return &UnknownUserException{Reason: "unknown user exception"}
 	}
-	if meta, ok := p.comm.lookupException(typeID); ok {
-		v := meta.New()
-		if v == nil {
-			return &UnknownUserException{Reason: typeID}
-		}
+	meta, ok := p.comm.lookupException(typeID)
+	if !ok {
+		return &UnknownUserException{Reason: typeID}
+	}
+	v := meta.New()
+	if v == nil {
+		return &UnknownUserException{Reason: typeID}
+	}
+
+	cur := v
+	for {
 		if meta.ReadFields != nil {
-			if err := meta.ReadFields(v, d); err != nil {
-				return &UnknownUserException{Reason: typeID}
+			if err := meta.ReadFields(cur, d); err != nil {
+				return &UnknownUserException{Reason: meta.TypeID}
 			}
 		}
-		if err := d.EndEncapsulation(); err != nil {
-			return &UnknownUserException{Reason: typeID}
+		if err := d.EndSlice(); err != nil {
+			return &UnknownUserException{Reason: meta.TypeID}
 		}
-		return v
+		if meta.BaseTypeID == "" {
+			break
+		}
+
+		baseID, err := d.StartSlice()
+		if err != nil {
+			return &UnknownUserException{Reason: meta.TypeID}
+		}
+		baseMeta, ok := p.comm.lookupException(baseID)
+		if !ok {
+			return &UnknownUserException{Reason: baseID}
+		}
+		base := v.IceBase(baseMeta.TypeID)
+		if base == nil {
+			return &UnknownUserException{Reason: baseID}
+		}
+		cur = base
+		meta = baseMeta
 	}
-	return &UnknownUserException{Reason: typeID}
+
+	if usesClasses {
+		// 异常数据末尾可能跟着对象表；ReadFields 未触发 ReadClass 时也要读。
+		d.classExpected = true
+	}
+	if err := d.EndEncapsulation(); err != nil {
+		return &UnknownUserException{Reason: typeID}
+	}
+	return v
 }
 
 // decodeRequestFailed 解码 ObjectNotExist/FacetNotExist/OperationNotExist。

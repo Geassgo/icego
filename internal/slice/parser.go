@@ -19,9 +19,9 @@ Parser 工作方式：
   遇到语法错误时发出 TokenError 并尝试继续扫描，收集更多错误。
 
 支持的 Slice 3.4 子集（详见 design.md §8.3）：
-  module, interface, struct, class, enum, sequence, dictionary,
-  exception, const, oneway, idempotent, extends, throws, local,
-  forward declaration, metadata ["name", ...]。
+  module, interface, struct, class, abstract class, enum, sequence,
+  dictionary, exception, const, oneway, idempotent, extends, throws,
+  local class/interface, forward declaration, metadata ["name", ...]。
 
 不支持（解析时报错）：
   optional → "optional requires encoding 1.1"
@@ -211,8 +211,15 @@ func (p *Parser) parseModule(attrs []string) *Module {
 		switch tok.Kind {
 		case TokenStruct:
 			mod.Definitions = append(mod.Definitions, p.parseStruct(attrs))
-		case TokenClass, TokenLocal:
-			mod.Definitions = append(mod.Definitions, p.parseClass(attrs))
+		case TokenClass:
+			mod.Definitions = append(mod.Definitions, p.parseClass(attrs, false, false))
+		case TokenAbstract:
+			p.accept(TokenAbstract)
+			mod.Definitions = append(mod.Definitions, p.parseClass(attrs, true, false))
+		case TokenLocal:
+			if def := p.parseLocalDefinition(attrs); def != nil {
+				mod.Definitions = append(mod.Definitions, def)
+			}
 		case TokenEnum:
 			mod.Definitions = append(mod.Definitions, p.parseEnum(attrs))
 		case TokenException:
@@ -224,7 +231,7 @@ func (p *Parser) parseModule(attrs []string) *Module {
 		case TokenDictionary:
 			mod.Definitions = append(mod.Definitions, p.parseDictionaryDecl(attrs))
 		case TokenInterface:
-			mod.Definitions = append(mod.Definitions, p.parseInterface(attrs))
+			mod.Definitions = append(mod.Definitions, p.parseInterface(attrs, false))
 		case TokenRBrace:
 			p.consume()
 			p.accept(TokenSemicolon) // module 可选尾随分号
@@ -356,11 +363,42 @@ func (p *Parser) parseField(attrs []string) *Field {
 
 // —— Class ——
 
-func (p *Parser) parseClass(attrs []string) *Class {
-	isLocal := p.accept(TokenLocal)
+// parseLocalDefinition 解析 `local` 开头的 class 或 interface 定义。
+//
+// Slice 语法允许 `local class` / `local interface`；两者在 v1 中
+// 会由 sema 发出警告并按普通声明生成。
+func (p *Parser) parseLocalDefinition(attrs []string) Definition {
+	p.accept(TokenLocal)
+	switch p.peekTok().Kind {
+	case TokenClass:
+		return p.parseClass(attrs, false, true)
+	case TokenInterface:
+		return p.parseInterface(attrs, true)
+	default:
+		p.errorHere("expected 'class' or 'interface' after 'local'")
+		p.advance()
+		return nil
+	}
+}
+
+// parseClass 解析 `[abstract] class Foo [extends Bar] { ... }`。
+//
+// 参数：
+//   - attrs：声明前的 metadata；
+//   - isAbstract：是否由 abstract 关键字修饰；
+//   - isLocal：是否由 local 关键字修饰（v1 仅警告）。
+func (p *Parser) parseClass(attrs []string, isAbstract, isLocal bool) *Class {
 	p.accept(TokenClass)
 	nameTok := p.consume()
-	c := &Class{NodeBase: NodeBase{Attrs: attrs}, Name: nameTok.Text, IsLocal: isLocal}
+	c := &Class{
+		NodeBase: NodeBase{
+			Pos:   diag.Position{File: p.file, Line: nameTok.Line, Col: nameTok.Col},
+			Attrs: attrs,
+		},
+		Name:       nameTok.Text,
+		IsAbstract: isAbstract,
+		IsLocal:    isLocal,
+	}
 	if p.accept(TokenExtends) {
 		c.Extends = p.parseTypeRef()
 	}
@@ -451,11 +489,22 @@ func (p *Parser) parseException(attrs []string) *Exception {
 
 // —— Interface ——
 
-func (p *Parser) parseInterface(attrs []string) *Interface {
-	isLocal := p.accept(TokenLocal)
+// parseInterface 解析 `[local] interface Foo [extends Bar, Baz] { ... }`。
+//
+// 参数：
+//   - attrs：声明前的 metadata；
+//   - isLocal：是否由 local 关键字修饰（v1 仅警告）。
+func (p *Parser) parseInterface(attrs []string, isLocal bool) *Interface {
 	p.accept(TokenInterface)
 	nameTok := p.consume()
-	i := &Interface{NodeBase: NodeBase{Attrs: attrs}, Name: nameTok.Text, IsLocal: isLocal}
+	i := &Interface{
+		NodeBase: NodeBase{
+			Pos:   diag.Position{File: p.file, Line: nameTok.Line, Col: nameTok.Col},
+			Attrs: attrs,
+		},
+		Name:    nameTok.Text,
+		IsLocal: isLocal,
+	}
 	if p.accept(TokenExtends) {
 		i.Bases = append(i.Bases, p.parseTypeRef())
 		for p.accept(TokenComma) {
@@ -584,9 +633,12 @@ func (p *Parser) parseTypeRef() *TypeRef {
 	case TokenBool, TokenByte, TokenShort, TokenInt, TokenLong,
 		TokenFloat, TokenDouble, TokenString, TokenObject, TokenVoid:
 		p.consume()
+		p.accept(TokenStar) // proxy 类型后缀，如 Object*
 		return NewTypeRefBuiltin(tok.Text)
 	case TokenIdent:
-		return p.parseNamedType()
+		t := p.parseNamedType()
+		p.accept(TokenStar) // proxy 类型后缀，如 Greeter*
+		return t
 	case TokenOptional:
 		p.errorHere("optional requires encoding 1.1")
 		p.consume()

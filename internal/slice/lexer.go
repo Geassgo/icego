@@ -245,6 +245,8 @@ func (l *Lexer) Next() Token {
 		return l.simple(TokenAssign, c)
 	case c == '?':
 		return l.simple(TokenQuestion, c)
+	case c == '*':
+		return l.simple(TokenStar, c)
 	case c == '@':
 		return l.simple(TokenAt, c)
 	default:

@@ -15,6 +15,8 @@ package slice
 import (
 	"os"
 	"testing"
+
+	"github.com/Geassgo/icego/internal/diag"
 )
 
 // TestParseTestdemo 解析 testdata/slice/testdemo.ice 并验证结构。
@@ -158,6 +160,64 @@ func TestBuildIR(t *testing.T) {
 	t.Logf("IR: %d decls in %s", len(ir.DeclTable), m.Name)
 }
 
+// TestParseAbstractAndLocal 验证 abstract class 与 local class/interface 的解析。
+func TestParseAbstractAndLocal(t *testing.T) {
+	src := []byte(`
+module M {
+    abstract class Base { int id; };
+    class Impl extends Base { string name; };
+    local class LocalValue { int v; };
+    local interface LocalSvc { void ping(); };
+    interface Remote extends LocalSvc { LocalSvc* peer(LocalSvc* p); void run(); };
+};`)
+
+	p := NewParser("mod.ice", src)
+	ast := p.Parse()
+	if p.Diag().HasErrors() {
+		t.Fatalf("parse errors: %s", p.Diag())
+	}
+
+	base := findClass(ast.Module, "Base")
+	if base == nil || !base.IsAbstract {
+		t.Fatalf("Base abstract = %v, want true", base)
+	}
+	if base.Pos.Line == 0 {
+		t.Fatal("Base position was not recorded")
+	}
+	impl := findClass(ast.Module, "Impl")
+	if impl == nil || impl.IsAbstract {
+		t.Fatalf("Impl abstract = %v, want false", impl)
+	}
+	localValue := findClass(ast.Module, "LocalValue")
+	if localValue == nil || !localValue.IsLocal {
+		t.Fatalf("LocalValue local = %v, want true", localValue)
+	}
+	localSvc := findInterface(ast.Module, "LocalSvc")
+	if localSvc == nil || !localSvc.IsLocal {
+		t.Fatalf("LocalSvc local = %v, want true", localSvc)
+	}
+
+	// local 只产生警告，不阻断编译。
+	sema := NewSemanticAnalyzer(p.Diag())
+	sema.Check(ast)
+	if sema.Diag().HasErrors() {
+		t.Fatalf("sema errors: %s", sema.Diag())
+	}
+	if !containsWarning(p.Diag().Sorted()) {
+		t.Fatal("expected warning for local class/interface")
+	}
+}
+
+// containsWarning 判断诊断中是否包含 warning。
+func containsWarning(ds []diag.Diagnostic) bool {
+	for _, d := range ds {
+		if d.Severity == diag.SeverityWarning {
+			return true
+		}
+	}
+	return false
+}
+
 // TestParseErrors 验证错误处理：v1 不支持 optional。
 func TestParseErrors(t *testing.T) {
 	src := []byte(`module M { struct S { optional int x; }; };`)
@@ -219,6 +279,14 @@ func findEnum(m *Module, name string) *Enum {
 	for _, d := range m.Definitions {
 		if e, ok := d.(*Enum); ok && e.Name == name {
 			return e
+		}
+	}
+	return nil
+}
+func findClass(m *Module, name string) *Class {
+	for _, d := range m.Definitions {
+		if c, ok := d.(*Class); ok && c.Name == name {
+			return c
 		}
 	}
 	return nil

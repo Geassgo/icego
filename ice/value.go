@@ -54,16 +54,23 @@ type UserException interface {
 	error
 	// IceTypeID 返回 Slice 类型 ID，例如 "::Demo::GreetError"。
 	IceTypeID() string
+	// IceBase 返回本实例中类型 ID 为 typeID 的嵌入基类异常；不存在时返回 nil。
+	//
+	// 运行时读取多级异常 slice 时需要拿到对应的嵌入结构体。
+	IceBase(typeID string) UserException
 }
 
 // UserExceptionBase 是生成异常结构体嵌入的空基类。
 //
-// 嵌入它只是为了满足 IceTypeID 的默认实现；
-// 生成类型会定义自己的 IceTypeID 与 Error 方法，从而覆盖默认实现。
+// 嵌入它只是为了满足 IceTypeID/IceBase 的默认实现；
+// 生成类型会定义自己的 IceTypeID、IceBase 与 Error 方法，从而覆盖默认实现。
 type UserExceptionBase struct{}
 
 // IceTypeID 返回空字符串；生成类型会覆盖为具体类型 ID。
 func (UserExceptionBase) IceTypeID() string { return "" }
+
+// IceBase 返回 nil；生成类型会覆盖为具体基类查找。
+func (UserExceptionBase) IceBase(string) UserException { return nil }
 
 // ExceptionMeta 描述一个用户异常的运行时元数据。
 type ExceptionMeta struct {
@@ -73,6 +80,8 @@ type ExceptionMeta struct {
 	New func() UserException
 	// ReadFields 从解码器读取该异常自身字段（不含基类字段）。
 	ReadFields func(v UserException, d *Decoder) error
+	// BaseTypeID 直接基类异常类型 ID；没有基类时为空字符串。
+	BaseTypeID string
 }
 
 // ClassMeta 描述一个 Slice class 的运行时元数据。

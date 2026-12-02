@@ -54,7 +54,7 @@ slice2go --out gen --package demo Greeter.ice
 | batch oneway | `p.IceBatchOneway()` + `p.IceFlushBatchRequests(ctx)` | 多条请求合并为一条 BatchRequest |
 | 连接复用 | 默认 | 同一 endpoint 串行建连、共享连接 |
 
-主要属性：`Ice.Default.Host/Port`、`Ice.MessageSizeMax`（KB）、`Ice.ConnectTimeout`、`Ice.InvocationTimeout`、`Ice.IdleTimeout`、`Ice.Compress`、`Ice.Compress.Threshold`、`IceSSL.CAs`、`IceSSL.CertFile`、`IceSSL.KeyFile`、`IceSSL.VerifyPeer`、`IceSSL.CheckCertName`。也支持 `--Ice.Key=Value` 与 `--Ice.Config=file`。
+主要属性：`Ice.Default.Host/Port/Protocol`、`Ice.MessageSizeMax`（KB）、`Ice.ConnectTimeout`、`Ice.InvocationTimeout`、`Ice.IdleTimeout`、`Ice.Compress`、`Ice.Compress.Threshold`、`IceSSL.CAs`、`IceSSL.CertFile`、`IceSSL.KeyFile`、`IceSSL.VerifyPeer`、`IceSSL.CheckCertName`。也支持 `--Ice.Key=Value` 与 `--Ice.Config=file`。
 
 已知限制：仅 encoding 1.0；`ssl` 使用标准 PEM（不支持 Ice 私有证书格式与带口令私钥）；`udp`、datagram、batch datagram 未实现。
 

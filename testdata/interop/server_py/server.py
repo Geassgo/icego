@@ -1,5 +1,5 @@
 """
-IceGo M1 互操作服务端（官方 ZeroC Ice for Python）。
+IceGo 互操作服务端（官方 ZeroC Ice for Python 3.7/3.8）。
 
 用法：
     slice2py ..\\slice\\Demo.ice --output-dir .
@@ -11,6 +11,8 @@ IceGo M1 互操作服务端（官方 ZeroC Ice for Python）。
 注意：这里刻意不设置 Ice.Default.EncodingVersion，
 这样 Ice 3.7/3.8 会用默认的 1.1 发送 ValidateConnection 头，
 用于验证客户端能接受 1.x 头、同时以 1.0 编码收发请求与回复。
+
+Ice 3.4 请使用 server34.py（初始化与异常构造方式不同）。
 """
 
 import os
@@ -31,6 +33,19 @@ class GreeterI(Demo.Greeter):
 
     def notify(self, message, current=None):
         print("notify: %s" % message, flush=True)
+
+    def fail(self, reason, current=None):
+        raise Demo.GreetError(reason)
+
+    def fatal(self, reason, code, current=None):
+        raise Demo.FatalError(reason, code)
+
+    def echoNode(self, node, current=None):
+        return node
+
+    def self(this, current=None):
+        # 方法名必须是 self，因此接收者参数改名为 this。
+        return current.adapter.createProxy(current.id)
 
 
 class EchoI(Ice.Blobject):

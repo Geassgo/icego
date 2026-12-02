@@ -166,6 +166,55 @@ func TestGenerateTree(t *testing.T) {
 	}
 }
 
+// TestGenerateIceSubset 校验官方 Ice.ice 子集的生成结果可格式化。
+//
+// 该子集覆盖 abstract class、local class/interface、Proxy 类型后缀 `*`。
+func TestGenerateIceSubset(t *testing.T) {
+	code, d := generate(t, "../../testdata/slice/ice_subset.ice")
+	if d.HasErrors() {
+		t.Fatalf("gen diagnostics: %s", d)
+	}
+	wants := []string{
+		"package ice",
+		"type ByteSeq []byte",
+		"type Context map[string]string",
+		"type LocalException struct",
+		"type UnknownLocalException struct",
+		"type LoggerPrx struct",
+		"type CommunicatorPrx struct",
+		"type ObjectPrx struct",
+		"type RouterPrx struct",
+		"func (p *RouterPrx) GetClientProxy(ctx context.Context) (ice.Proxy, error)",
+	}
+	for _, w := range wants {
+		if !strings.Contains(code, w) {
+			t.Fatalf("generated code missing %q\n----\n%s", w, code)
+		}
+	}
+}
+
+// TestGenerateExceptionUsesClasses 验证异常含 class 字段时 usesClasses=true。
+func TestGenerateExceptionUsesClasses(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "exc.ice")
+	src := []byte(`module E {
+    class Node { int id; };
+    exception WithNode { Node node; };
+    interface S { void f() throws WithNode; };
+};`)
+	if err := os.WriteFile(path, src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, d := generate(t, path)
+	if d.HasErrors() {
+		t.Fatalf("gen diagnostics: %s", d)
+	}
+	if !strings.Contains(code, "e.WriteBool(true)") {
+		t.Fatalf("exception with class field must set usesClasses=true\n----\n%s", code)
+	}
+}
+
 // TestGeneratedCodeCompiles 在临时 module 中编译生成代码，确认不导入 internal/*。
 func TestGeneratedCodeCompiles(t *testing.T) {
 	if testing.Short() {
@@ -181,11 +230,18 @@ func TestGeneratedCodeCompiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// 复制父模块的 go.sum，保证 replace 后的传递依赖可解析。
+	if sum, err := os.ReadFile(filepath.Join(root, "go.sum")); err == nil {
+		if err := os.WriteFile(filepath.Join(dir, "go.sum"), sum, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	cases := map[string]string{
 		"demo":      "../../testdata/slice/greeter.ice",
 		"typesdemo": "../../testdata/slice/types.ice",
 		"tree":      "../../testdata/slice/tree.ice",
+		"icesubset": "../../testdata/slice/ice_subset.ice",
 	}
 	for pkg, icePath := range cases {
 		code, d := generate(t, icePath)
@@ -206,7 +262,7 @@ func TestGeneratedCodeCompiles(t *testing.T) {
 
 	cmd := exec.Command("go", "build", "./...")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build generated code: %v\n%s", err, out)
 	}

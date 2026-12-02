@@ -103,6 +103,36 @@ func TestStringToProxy(t *testing.T) {
 	}
 }
 
+// TestStringToProxyDefaultEndpoint 验证 Ice.Default.Host/Port/Protocol 生效。
+func TestStringToProxyDefaultEndpoint(t *testing.T) {
+	comm, err := ice.NewCommunicator(
+		ice.WithLogger(nil),
+		ice.WithProperty("Ice.Default.Host", "10.0.0.1"),
+		ice.WithProperty("Ice.Default.Port", "12345"),
+		ice.WithProperty("Ice.Default.Protocol", "ssl"),
+	)
+	if err != nil {
+		t.Fatalf("NewCommunicator: %v", err)
+	}
+	defer comm.Destroy()
+
+	p, err := comm.StringToProxy("greeter:-p 4321")
+	if err != nil {
+		t.Fatalf("StringToProxy: %v", err)
+	}
+	if got := p.IceToString(); got != "greeter:ssl -h 10.0.0.1 -p 4321" {
+		t.Fatalf("proxy = %q", got)
+	}
+
+	p2, err := comm.StringToProxy("greeter:tcp")
+	if err != nil {
+		t.Fatalf("StringToProxy: %v", err)
+	}
+	if got := p2.IceToString(); got != "greeter:tcp -h 10.0.0.1 -p 12345" {
+		t.Fatalf("proxy = %q", got)
+	}
+}
+
 // TestStringToProxyAdapter 验证间接代理解析。
 func TestStringToProxyAdapter(t *testing.T) {
 	comm, err := ice.NewCommunicator(ice.WithLogger(nil))

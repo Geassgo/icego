@@ -67,10 +67,25 @@ func (e Endpoint) String() string {
 	return b.String()
 }
 
+// endpointDefaults 是 endpoint 缺省值。
+type endpointDefaults struct {
+	// transport 缺省传输类型，来自 Ice.Default.Protocol。
+	transport string
+	// host 缺省主机，来自 Ice.Default.Host。
+	host string
+	// port 缺省端口，来自 Ice.Default.Port。
+	port int
+}
+
+// defaultEndpointDefaults 返回不依赖 Communicator 的缺省值。
+func defaultEndpointDefaults() endpointDefaults {
+	return endpointDefaults{transport: "tcp", host: "localhost", port: 10000}
+}
+
 // ParseEndpoint 解析单个 endpoint 字符串。
 //
 // 参数：
-//   - s：例如 "tcp -h 127.0.0.1 -p 10000"。
+//   - s：例如 "tcp -h 127.0.0.1 -p 10000"；省略传输类型时使用 tcp。
 //
 // 返回值：
 //   - 解析后的 Endpoint；
@@ -80,20 +95,33 @@ func (e Endpoint) String() string {
 //
 //	ep, err := ice.ParseEndpoint("tcp -h localhost -p 10000")
 func ParseEndpoint(s string) (Endpoint, error) {
+	return parseEndpoint(s, defaultEndpointDefaults())
+}
+
+// parseEndpoint 按给定缺省值解析 endpoint。
+//
+// 当字符串省略传输类型（以 -h/-p 等选项开头）时使用 def.transport。
+func parseEndpoint(s string, def endpointDefaults) (Endpoint, error) {
 	fields := strings.Fields(s)
 	if len(fields) == 0 {
 		return Endpoint{}, fmt.Errorf("ice: empty endpoint")
 	}
+	if strings.HasPrefix(fields[0], "-") {
+		fields = append([]string{def.transport}, fields...)
+	}
 
 	ep := Endpoint{
 		Transport: strings.ToLower(fields[0]),
-		Host:      "localhost",
-		Port:      10000,
+		Host:      def.host,
+		Port:      def.port,
 	}
 	switch ep.Transport {
 	case "tcp", "ssl", "udp":
 	default:
 		return Endpoint{}, fmt.Errorf("ice: unsupported transport %q", ep.Transport)
+	}
+	if ep.Port < 1 || ep.Port > 65535 {
+		return Endpoint{}, fmt.Errorf("ice: invalid default port %d", ep.Port)
 	}
 
 	for i := 1; i < len(fields); i++ {
@@ -141,13 +169,18 @@ func ParseEndpoint(s string) (Endpoint, error) {
 //
 //	eps, err := ice.ParseEndpointList("tcp -h h1 -p 10000:tcp -h h2 -p 10001")
 func ParseEndpointList(s string) ([]Endpoint, error) {
+	return parseEndpointList(s, defaultEndpointDefaults())
+}
+
+// parseEndpointList 按给定缺省值解析以 ':' 分隔的 endpoint 列表。
+func parseEndpointList(s string, def endpointDefaults) ([]Endpoint, error) {
 	parts := splitEndpointList(s)
 	eps := make([]Endpoint, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
 			continue
 		}
-		ep, err := ParseEndpoint(part)
+		ep, err := parseEndpoint(part, def)
 		if err != nil {
 			return nil, err
 		}

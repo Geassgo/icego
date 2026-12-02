@@ -336,13 +336,25 @@ func parseProxy(comm *Communicator, s string) (Proxy, error) {
 		if tail == "" {
 			return Proxy{}, fmt.Errorf("ice: missing endpoint list")
 		}
-		endpoints, err := ParseEndpointList(tail)
+		endpoints, err := parseEndpointList(tail, commEndpointDefaults(comm))
 		if err != nil {
 			return Proxy{}, err
 		}
 		p.endpoints = endpoints
 	}
 	return p, nil
+}
+
+// commEndpointDefaults 读取 Communicator 的 Ice.Default.* 属性作为 endpoint 缺省值。
+func commEndpointDefaults(comm *Communicator) endpointDefaults {
+	def := defaultEndpointDefaults()
+	if comm == nil || comm.props == nil {
+		return def
+	}
+	def.transport = strings.ToLower(comm.props.GetString("Ice.Default.Protocol", def.transport))
+	def.host = comm.props.GetString("Ice.Default.Host", def.host)
+	def.port = comm.props.GetInt("Ice.Default.Port", def.port)
+	return def
 }
 
 // parseIdentity 解析 "category/name" 或 "name"。

@@ -55,10 +55,13 @@ func TestDecodeRegisteredUserException(t *testing.T) {
 	if err := enc.WriteBool(false); err != nil {
 		t.Fatal(err)
 	}
-	if err := enc.WriteString("::Demo::GreetError"); err != nil {
+	if err := enc.StartSlice("::Demo::GreetError"); err != nil {
 		t.Fatal(err)
 	}
 	if err := enc.WriteString("boom"); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.EndSlice(); err != nil {
 		t.Fatal(err)
 	}
 	if err := enc.EndEncapsulation(); err != nil {
@@ -91,7 +94,10 @@ func TestDecodeUnknownUserException(t *testing.T) {
 	if err := enc.WriteBool(false); err != nil {
 		t.Fatal(err)
 	}
-	if err := enc.WriteString("::Demo::Other"); err != nil {
+	if err := enc.StartSlice("::Demo::Other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.EndSlice(); err != nil {
 		t.Fatal(err)
 	}
 	if err := enc.EndEncapsulation(); err != nil {

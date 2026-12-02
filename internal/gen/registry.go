@@ -28,21 +28,32 @@ func (g *Generator) emitRegistry() {
 	g.w.In()
 	for _, e := range g.mod.Exceptions {
 		name := TypeName(e.Name)
+		baseTypeID := ""
+		if parent := g.exceptionByID(e.Extends); parent != nil {
+			baseTypeID = TypeIDConstName(TypeName(parent.Name))
+		}
 		g.w.Line("c.RegisterException(ice.ExceptionMeta{")
 		g.w.In()
 		g.w.Line("TypeID: %s,", TypeIDConstName(name))
 		g.w.Line("New:    func() ice.UserException { return &%s{} },", name)
 		g.w.Line("ReadFields: func(v ice.UserException, d *ice.Decoder) error {")
 		g.w.In()
-		g.w.Line("e := v.(*%s)", name)
-		g.w.Line("var err error")
-		g.w.Line("_ = err")
-		for _, f := range g.exceptionFieldChain(e) {
-			g.emitReadValue(f.Type, "e."+Exported(f.Name))
+		if len(e.Fields) > 0 {
+			g.w.Line("e := v.(*%s)", name)
+			g.w.Line("var err error")
+			g.w.Line("_ = err")
+			for _, f := range e.Fields {
+				g.emitReadValue(f.Type, "e."+Exported(f.Name))
+			}
 		}
 		g.w.Line("return nil")
 		g.w.Out()
 		g.w.Line("},")
+		if baseTypeID == "" {
+			g.w.Line("BaseTypeID: \"\",")
+		} else {
+			g.w.Line("BaseTypeID: %s,", baseTypeID)
+		}
 		g.w.Out()
 		g.w.Line("})")
 	}
@@ -60,11 +71,13 @@ func (g *Generator) emitRegistry() {
 		g.w.Line("New:    func() ice.Value { return &%s{} },", data)
 		g.w.Line("ReadFields: func(v ice.Value, d *ice.Decoder) error {")
 		g.w.In()
-		g.w.Line("obj := v.(*%s)", data)
-		g.w.Line("var err error")
-		g.w.Line("_ = err")
-		for _, f := range c.Fields {
-			g.emitReadValue(f.Type, "obj."+Exported(f.Name))
+		if len(c.Fields) > 0 {
+			g.w.Line("obj := v.(*%s)", data)
+			g.w.Line("var err error")
+			g.w.Line("_ = err")
+			for _, f := range c.Fields {
+				g.emitReadValue(f.Type, "obj."+Exported(f.Name))
+			}
 		}
 		g.w.Line("return nil")
 		g.w.Out()

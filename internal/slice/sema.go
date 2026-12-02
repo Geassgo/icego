@@ -205,6 +205,10 @@ func (s *SemanticAnalyzer) checkClass(c *Class, mod string) {
 	s.typeTable[fqn] = decl
 	s.declare(c.Name, decl)
 
+	if c.IsLocal {
+		s.diag.Warnf(c.Pos, "local class %s is not supported by the v1 runtime; generated as a regular class", fqn)
+	}
+
 	if c.Extends != nil {
 		if err := s.resolveType(c.Extends, mod); err != nil {
 			s.diag.Error(c.Extends.Pos, err.Error())
@@ -256,6 +260,10 @@ func (s *SemanticAnalyzer) checkInterface(i *Interface, mod string) {
 	decl := &Declaration{Name: fqn, Kind: DeclType, Node: i}
 	s.typeTable[fqn] = decl
 	s.declare(i.Name, decl)
+
+	if i.IsLocal {
+		s.diag.Warnf(i.Pos, "local interface %s is not supported by the v1 runtime; generated as a regular interface", fqn)
+	}
 
 	for _, b := range i.Bases {
 		if err := s.resolveType(b, mod); err != nil {

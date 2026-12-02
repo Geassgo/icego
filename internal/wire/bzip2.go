@@ -8,9 +8,10 @@
 --------------------------------
 Ice 1.0 的压缩只作用于消息体（不含 14 字节消息头），格式为：
 
-	int32 uncompressedSize（小端）
+	int32 uncompressedMessageSize（小端，含 14 字节消息头）
 	bzip2 压缩数据
 
+注意：长度字段是“未压缩的整条消息大小”，比消息体多 14 字节。
 压缩实现使用 github.com/dsnet/compress/bzip2（标准库只提供解压）。
 解压前必须校验声明的原始长度，避免解压炸弹导致大内存分配。
 
@@ -32,13 +33,18 @@ import (
 	"github.com/dsnet/compress/bzip2"
 )
 
+// messageHeaderSize 是 Ice 协议消息头长度。
+//
+// 压缩格式中的长度字段统计的是“消息头 + 消息体”，因此需要加回该值。
+const messageHeaderSize = 14
+
 // Compress 把 p 压缩为 Ice 1.0 消息体压缩格式。
 //
 // 参数：
-//   - p：未压缩的消息体。
+//   - p：未压缩的消息体（不含消息头）。
 //
 // 返回值：
-//   - int32 原始长度 + bzip2 数据；
+//   - int32（含 14 字节消息头的未压缩总长度）+ bzip2 数据；
 //   - 压缩失败时返回 error。
 //
 // 示例：
@@ -51,7 +57,7 @@ func Compress(p []byte) ([]byte, error) {
 
 	var buf bytes.Buffer
 	var head [4]byte
-	binary.LittleEndian.PutUint32(head[:], uint32(len(p)))
+	binary.LittleEndian.PutUint32(head[:], uint32(len(p)+messageHeaderSize))
 	buf.Write(head[:])
 
 	w, err := bzip2.NewWriter(&buf, &bzip2.WriterConfig{Level: bzip2.DefaultCompression})
@@ -71,11 +77,11 @@ func Compress(p []byte) ([]byte, error) {
 // Decompress 解压 Ice 1.0 消息体压缩格式。
 //
 // 参数：
-//   - b：int32 原始长度 + bzip2 数据；
-//   - maxSize：允许的最大解压长度（字节），<=0 表示不限制。
+//   - b：int32（含消息头的原始总长度）+ bzip2 数据；
+//   - maxSize：允许的最大解压长度（字节，不含消息头），<=0 表示不限制。
 //
 // 返回值：
-//   - 解压后的消息体；
+//   - 解压后的消息体（不含消息头）；
 //   - 长度非法、超出上限或 bzip2 数据损坏时返回 error。
 //
 // 示例：
@@ -86,10 +92,10 @@ func Decompress(b []byte, maxSize int) ([]byte, error) {
 		return nil, fmt.Errorf("wire: compressed body too short: %d", len(b))
 	}
 	rawSize := int32(binary.LittleEndian.Uint32(b[:4]))
-	if rawSize < 0 {
-		return nil, fmt.Errorf("wire: negative uncompressed size: %d", rawSize)
+	if rawSize < messageHeaderSize {
+		return nil, fmt.Errorf("wire: invalid uncompressed message size: %d", rawSize)
 	}
-	size := int(rawSize)
+	size := int(rawSize) - messageHeaderSize
 	if maxSize > 0 && size > maxSize {
 		return nil, fmt.Errorf("wire: uncompressed size %d exceeds limit %d", size, maxSize)
 	}
