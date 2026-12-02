@@ -18,6 +18,7 @@ Thumbs.db
 # Local test artifacts
 /tmp/
 /testdata/tmp/
+/.venv/
 
 # Interop server generated Python code
 /testdata/interop/server_py/Demo/
