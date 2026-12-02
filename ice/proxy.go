@@ -26,6 +26,7 @@ Proxy 是冰对象引用的不可变描述，包含：
 package ice
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -136,9 +137,38 @@ func (p Proxy) IceOneway() Proxy {
 	return p.IceModeWith(ProxyOneway)
 }
 
-// IceBatchOneway 返回 batch oneway 模式的 Proxy（v1 调用时会报错）。
+// IceBatchOneway 返回 batch oneway 模式的 Proxy。
+//
+// batch 请求先缓存在连接上，调用 IceFlushBatchRequests 或队列达到上限时发送。
 func (p Proxy) IceBatchOneway() Proxy {
 	return p.IceModeWith(ProxyBatchOneway)
+}
+
+// IceFlushBatchRequests 发送当前 Proxy 所用连接上缓存的 batch oneway 请求。
+//
+// 参数：
+//   - ctx：用于提前取消；已取消时直接返回 ctx.Err()。
+//
+// 示例：
+//
+//	batch := p.IceBatchOneway()
+//	_ = batch.IcePing(ctx)
+//	_ = batch.IcePing(ctx)
+//	_ = batch.IceFlushBatchRequests(ctx)
+func (p Proxy) IceFlushBatchRequests(ctx context.Context) error {
+	if p.comm == nil {
+		return &ProtocolException{Message: "proxy has no communicator"}
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	conn, err := p.comm.connection(p)
+	if err != nil {
+		return err
+	}
+	return conn.flushBatch()
 }
 
 // IceTwoway 返回 twoway 模式的 Proxy。
@@ -156,6 +186,30 @@ func (p Proxy) IceTimeoutWith(d time.Duration) Proxy {
 func (p Proxy) IceSecureWith(secure bool) Proxy {
 	p.secure = secure
 	return p
+}
+
+// IceCompress 返回代理是否请求压缩。
+//
+// 代理级 compress 标记或首个 endpoint 的 -z 任一为真即返回 true。
+func (p Proxy) IceCompress() bool {
+	if p.compress {
+		return true
+	}
+	return len(p.endpoints) > 0 && p.endpoints[0].Compress
+}
+
+// IceCompressWith 返回设置压缩偏好的新 Proxy。
+func (p Proxy) IceCompressWith(compress bool) Proxy {
+	p.compress = compress
+	return p
+}
+
+// shouldCompress 综合代理与 Ice.Compress 属性判断是否压缩请求。
+func (p Proxy) shouldCompress() bool {
+	if p.IceCompress() {
+		return true
+	}
+	return p.comm != nil && p.comm.props != nil && p.comm.props.GetBool("Ice.Compress", false)
 }
 
 // IceEncodingWith 返回替换编码版本的新 Proxy。

@@ -13,8 +13,16 @@ v1 使用简化的 Ice 属性：
 	Ice.MessageSizeMax
 	Ice.ConnectTimeout
 	Ice.InvocationTimeout
+	Ice.IdleTimeout
+	Ice.Compress
+	Ice.Compress.Threshold
 	Ice.Trace.Network
 	Ice.Trace.Protocol
+	IceSSL.CAs
+	IceSSL.CertFile
+	IceSSL.KeyFile
+	IceSSL.VerifyPeer
+	IceSSL.CheckCertName
 
 属性来源：
   - 代码默认值；

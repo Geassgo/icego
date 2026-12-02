@@ -20,10 +20,13 @@ v1 每个 endpoint 复用一个 TCP 连接；连接在 Destroy 时统一关闭�
 package ice
 
 import (
+	"crypto/tls"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Geassgo/icego/internal/transport"
 )
 
 // options 保存 NewCommunicator 的可选配置。
@@ -73,10 +76,19 @@ type Communicator struct {
 	maxMessageSize    int
 	connectTimeout    time.Duration
 	invocationTimeout time.Duration
+	idleTimeout       time.Duration
+	compressThreshold int
+
+	// tlsConfig 是客户端 TLS 基础配置；tlsErr 记录构建失败原因。
+	tlsConfig *tls.Config
+	tlsErr    error
 
 	mu     sync.Mutex
 	conns  map[string]*Connection
 	closed bool
+
+	// dialLocks 保证同一 endpoint 同时只有一个建连流程。
+	dialLocks map[string]*sync.Mutex
 
 	// exceptions 用户异常元数据表：type ID → 构造函数与字段读取函数。
 	exceptions map[string]ExceptionMeta
@@ -111,8 +123,16 @@ func NewCommunicator(opts ...Option) (*Communicator, error) {
 	props.Set("Ice.MessageSizeMax", "1024")
 	props.Set("Ice.ConnectTimeout", "10000")
 	props.Set("Ice.InvocationTimeout", "0")
+	props.Set("Ice.IdleTimeout", "60000")
+	props.Set("Ice.Compress", "false")
+	props.Set("Ice.Compress.Threshold", "1000")
 	props.Set("Ice.Trace.Network", "0")
 	props.Set("Ice.Trace.Protocol", "0")
+	props.Set("IceSSL.CAs", "")
+	props.Set("IceSSL.CertFile", "")
+	props.Set("IceSSL.KeyFile", "")
+	props.Set("IceSSL.VerifyPeer", "2")
+	props.Set("IceSSL.CheckCertName", "true")
 	for k, v := range o.props {
 		props.Set(k, v)
 	}
@@ -135,11 +155,47 @@ func NewCommunicator(opts ...Option) (*Communicator, error) {
 		maxMessageSize:     messageSizeKB * 1024,
 		connectTimeout:     props.GetDuration("Ice.ConnectTimeout", 10*time.Second),
 		invocationTimeout:  props.GetDuration("Ice.InvocationTimeout", 0),
+		idleTimeout:        props.GetDuration("Ice.IdleTimeout", 60*time.Second),
+		compressThreshold:  props.GetInt("Ice.Compress.Threshold", 1000),
 		conns:              make(map[string]*Connection),
+		dialLocks:          make(map[string]*sync.Mutex),
 		exceptions:         make(map[string]ExceptionMeta),
 		classes:            make(map[string]ClassMeta),
 	}
+	if c.compressThreshold < 0 {
+		c.compressThreshold = 0
+	}
+
+	c.tlsConfig, c.tlsErr = transport.ClientConfig(transport.TLSOptions{
+		CAsFile:       props.GetString("IceSSL.CAs", ""),
+		CertFile:      props.GetString("IceSSL.CertFile", ""),
+		KeyFile:       props.GetString("IceSSL.KeyFile", ""),
+		VerifyPeer:    props.GetInt("IceSSL.VerifyPeer", 2),
+		CheckCertName: props.GetBool("IceSSL.CheckCertName", true),
+	})
 	return c, nil
+}
+
+// tlsClientConfig 返回针对目标主机的 TLS 配置副本。
+func (c *Communicator) tlsClientConfig(serverName string) (*tls.Config, error) {
+	if c.tlsErr != nil {
+		return nil, c.tlsErr
+	}
+	if c.tlsConfig == nil {
+		return nil, fmt.Errorf("ice: TLS config is not initialized")
+	}
+	cfg := c.tlsConfig.Clone()
+	cfg.ServerName = serverName
+	return cfg, nil
+}
+
+// removeConnection 从缓存中移除指定连接（连接关闭时调用）。
+func (c *Communicator) removeConnection(key string, conn *Connection) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.conns[key]; ok && existing == conn {
+		delete(c.conns, key)
+	}
 }
 
 // NewCommunicatorFromArgs 从命令行风格参数创建 Communicator。
@@ -194,6 +250,7 @@ func (c *Communicator) ProxyToString(p Proxy) string {
 // connection 返回 Proxy 可用的连接。
 //
 // v1 只使用第一个 endpoint；连接按 endpoint 字符串缓存。
+// 同一 endpoint 的建连通过 dialLocks 串行化，避免并发调用重复拨号。
 func (c *Communicator) connection(p Proxy) (*Connection, error) {
 	if len(p.endpoints) == 0 {
 		return nil, &NoEndpointException{Proxy: p.IceToString()}
@@ -201,17 +258,18 @@ func (c *Communicator) connection(p Proxy) (*Connection, error) {
 	ep := p.endpoints[0]
 	key := ep.String()
 
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil, &ConnectionLostException{Cause: fmt.Errorf("communicator destroyed")}
+	if conn, err := c.cachedConnection(key); conn != nil || err != nil {
+		return conn, err
 	}
-	if conn, ok := c.conns[key]; ok && !conn.isClosed() {
-		c.mu.Unlock()
-		return conn, nil
+
+	lock := c.dialLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// 双重检查：等待期间可能已有其他调用完成建连。
+	if conn, err := c.cachedConnection(key); conn != nil || err != nil {
+		return conn, err
 	}
-	delete(c.conns, key)
-	c.mu.Unlock()
 
 	conn, err := newConnection(c, ep)
 	if err != nil {
@@ -224,14 +282,35 @@ func (c *Communicator) connection(p Proxy) (*Connection, error) {
 		conn.close()
 		return nil, &ConnectionLostException{Cause: fmt.Errorf("communicator destroyed")}
 	}
-	if existing, ok := c.conns[key]; ok && !existing.isClosed() {
-		c.mu.Unlock()
-		conn.close()
-		return existing, nil
-	}
 	c.conns[key] = conn
 	c.mu.Unlock()
 	return conn, nil
+}
+
+// cachedConnection 返回缓存中的可用连接；不存在时返回 (nil, nil)。
+func (c *Communicator) cachedConnection(key string) (*Connection, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, &ConnectionLostException{Cause: fmt.Errorf("communicator destroyed")}
+	}
+	if conn, ok := c.conns[key]; ok && !conn.isClosed() {
+		return conn, nil
+	}
+	delete(c.conns, key)
+	return nil, nil
+}
+
+// dialLock 返回指定 endpoint 的建连互斥锁。
+func (c *Communicator) dialLock(key string) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	lock := c.dialLocks[key]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		c.dialLocks[key] = lock
+	}
+	return lock
 }
 
 // Destroy 关闭所有连接并使 Communicator 失效。
@@ -249,6 +328,7 @@ func (c *Communicator) Destroy() error {
 		conns = append(conns, conn)
 	}
 	c.conns = make(map[string]*Connection)
+	c.dialLocks = make(map[string]*sync.Mutex)
 	c.mu.Unlock()
 
 	for _, conn := range conns {

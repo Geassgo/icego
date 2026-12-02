@@ -23,6 +23,8 @@ package ice
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -33,6 +35,7 @@ import (
 	"time"
 
 	"github.com/Geassgo/icego/internal/protocol"
+	"github.com/Geassgo/icego/internal/wire"
 )
 
 // replyResult 是读循环交给等待方的回复结果。
@@ -67,11 +70,21 @@ type Connection struct {
 
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	// lastActivity 记录最近一次读写时间（Unix 纳秒），用于空闲关闭。
+	lastActivity atomic.Int64
+
+	// batchMu 保护 batchBody/batchCount（batch oneway 待发送队列）。
+	batchMu    sync.Mutex
+	batchBody  []byte
+	batchCount int
 }
 
-// newConnection 建立 TCP 连接并等待对端 ValidateConnection。
+// newConnection 建立 TCP/SSL 连接并等待对端 ValidateConnection。
 func newConnection(comm *Communicator, ep Endpoint) (*Connection, error) {
-	if ep.Transport != "tcp" {
+	switch ep.Transport {
+	case "tcp", "ssl":
+	default:
 		return nil, &ConnectFailedException{
 			Endpoint: ep.String(),
 			Cause:    fmt.Errorf("transport %q is not supported in v1", ep.Transport),
@@ -89,16 +102,40 @@ func newConnection(comm *Communicator, ep Endpoint) (*Connection, error) {
 		return nil, &ConnectFailedException{Endpoint: ep.String(), Cause: err}
 	}
 
+	var conn net.Conn = raw
+	if ep.Transport == "ssl" {
+		cfg, err := comm.tlsClientConfig(ep.Host)
+		if err != nil {
+			_ = raw.Close()
+			return nil, &ConnectFailedException{Endpoint: ep.String(), Cause: err}
+		}
+		tlsConn := tls.Client(raw, cfg)
+		handshakeTimeout := timeout
+		if handshakeTimeout <= 0 {
+			handshakeTimeout = 10 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+		err = tlsConn.HandshakeContext(ctx)
+		cancel()
+		if err != nil {
+			_ = raw.Close()
+			return nil, &ConnectFailedException{Endpoint: ep.String(), Cause: err}
+		}
+		conn = tlsConn
+	}
+
 	c := &Connection{
 		comm:     comm,
 		endpoint: ep,
-		conn:     raw,
-		reader:   bufio.NewReader(raw),
+		conn:     conn,
+		reader:   bufio.NewReader(conn),
 		pending:  make(map[int32]*pendingRequest),
 		ready:    make(chan struct{}),
 		closed:   make(chan struct{}),
 	}
+	c.touch()
 	go c.readLoop()
+	go c.idleLoop()
 
 	wait := timeout
 	if wait <= 0 {
@@ -117,6 +154,55 @@ func newConnection(comm *Communicator, ep Endpoint) (*Connection, error) {
 		err := &ConnectTimeoutException{Endpoint: ep.String(), Timeout: wait.String()}
 		c.fail(err)
 		return nil, err
+	}
+}
+
+// touch 更新最近活动时间。
+func (c *Connection) touch() {
+	c.lastActivity.Store(time.Now().UnixNano())
+}
+
+// idleSince 返回距离最近活动的时长。
+func (c *Connection) idleSince() time.Duration {
+	return time.Since(time.Unix(0, c.lastActivity.Load()))
+}
+
+// pendingCount 返回当前等待回复的请求数。
+func (c *Connection) pendingCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.pending)
+}
+
+// idleLoop 在空闲超过 Ice.IdleTimeout 时关闭连接。
+//
+// 有 pending 请求时不关闭，由 InvocationTimeout 负责。
+func (c *Connection) idleLoop() {
+	idle := c.comm.idleTimeout
+	if idle <= 0 {
+		return
+	}
+	interval := idle / 2
+	if interval < 50*time.Millisecond {
+		interval = 50 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.closed:
+			return
+		case <-ticker.C:
+			if c.pendingCount() > 0 {
+				continue
+			}
+			if c.idleSince() >= idle {
+				c.fail(&ConnectionLostException{
+					Cause: fmt.Errorf("connection idle for %s", idle),
+				})
+				return
+			}
+		}
 	}
 }
 
@@ -195,6 +281,7 @@ func (c *Connection) fail(err error) {
 			p.done <- replyResult{err: finalErr}
 		}
 		c.comm.traceNetwork("connection closed %s: %v", c.endpoint.String(), finalErr)
+		c.comm.removeConnection(c.endpoint.String(), c)
 	})
 }
 
@@ -203,13 +290,87 @@ func (c *Connection) close() {
 	if c.isClosed() {
 		return
 	}
+	_ = c.flushBatch()
 	_ = c.sendMessage(protocol.MsgCloseConnection, nil)
 	c.fail(&ConnectionLostException{Cause: fmt.Errorf("connection closed by client")})
 }
 
-// sendMessage 发送一条完整协议消息。
+// queueBatch 把一条不含 requestId 的请求体加入 batch oneway 队列。
+//
+// 队列超过消息大小上限时自动发送一条 BatchRequest。
+func (c *Connection) queueBatch(entry []byte) error {
+	c.batchMu.Lock()
+	defer c.batchMu.Unlock()
+
+	if len(entry)+4 > c.comm.maxMessageSize {
+		return &ProtocolException{
+			Message: fmt.Sprintf("batch request entry %d exceeds limit %d", len(entry)+4, c.comm.maxMessageSize),
+		}
+	}
+	if c.batchCount > 0 && len(c.batchBody)+len(entry)+4 > c.comm.maxMessageSize {
+		if err := c.flushBatchLocked(); err != nil {
+			return err
+		}
+	}
+	c.batchBody = append(c.batchBody, entry...)
+	c.batchCount++
+	return nil
+}
+
+// flushBatch 发送当前累积的 batch oneway 队列。
+//
+// 队列为空时直接返回。
+func (c *Connection) flushBatch() error {
+	c.batchMu.Lock()
+	defer c.batchMu.Unlock()
+	return c.flushBatchLocked()
+}
+
+// flushBatchLocked 在持有 batchMu 时发送 BatchRequest。
+func (c *Connection) flushBatchLocked() error {
+	if c.batchCount == 0 {
+		return nil
+	}
+	body := make([]byte, 4, 4+len(c.batchBody))
+	binary.LittleEndian.PutUint32(body, uint32(c.batchCount))
+	body = append(body, c.batchBody...)
+
+	c.batchBody = nil
+	c.batchCount = 0
+	return c.sendMessage(protocol.MsgBatchRequest, body)
+}
+
+// sendMessage 发送一条完整协议消息（不压缩消息体）。
 func (c *Connection) sendMessage(msgType byte, body []byte) error {
-	total := protocol.HeaderSize + len(body)
+	return c.sendMessageCompressed(msgType, body, false)
+}
+
+// sendMessageCompressed 发送一条完整协议消息，按需压缩消息体。
+//
+// 参数：
+//   - msgType：消息类型；
+//   - body：未压缩消息体；
+//   - compress：是否允许压缩（仅当长度达到 Ice.Compress.Threshold 时生效）。
+//
+// 压缩状态：
+//   - 空消息体：0；
+//   - 未压缩：1（声明可接收压缩回复）；
+//   - 已压缩：2。
+func (c *Connection) sendMessageCompressed(msgType byte, body []byte, compress bool) error {
+	status := protocol.CompressionAccept
+	payload := body
+	if len(body) == 0 {
+		status = protocol.CompressionNone
+	} else if compress && len(body) >= c.comm.compressThreshold {
+		compressed, err := wire.Compress(body)
+		if err != nil {
+			return &MarshalException{Message: err.Error()}
+		}
+		payload = compressed
+		status = protocol.CompressionCompressed
+	}
+
+	total := protocol.HeaderSize + len(payload)
 	if total > c.comm.maxMessageSize {
 		return &ProtocolException{
 			Message: fmt.Sprintf("message size %d exceeds limit %d", total, c.comm.maxMessageSize),
@@ -222,13 +383,13 @@ func (c *Connection) sendMessage(msgType byte, body []byte) error {
 		EncodingMajor: protocol.EncodingMajor,
 		EncodingMinor: protocol.EncodingMinor,
 		MessageType:   msgType,
-		Compression:   protocol.CompressionNone,
+		Compression:   status,
 		MessageSize:   int32(total),
 	}
 
 	buf := make([]byte, 0, total)
 	buf = h.AppendTo(buf)
-	buf = append(buf, body...)
+	buf = append(buf, payload...)
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -236,6 +397,7 @@ func (c *Connection) sendMessage(msgType byte, body []byte) error {
 	if err := writeAll(c.conn, buf); err != nil {
 		return &ConnectionLostException{Cause: err}
 	}
+	c.touch()
 	return nil
 }
 
@@ -265,6 +427,7 @@ func (c *Connection) readLoop() {
 		}
 
 		c.comm.traceProtocol("recv %s", h.String())
+		c.touch()
 
 		switch h.MessageType {
 		case protocol.MsgValidateConnection:
@@ -288,8 +451,18 @@ func (c *Connection) readLoop() {
 
 // handleReply 把回复交给对应的等待请求。
 func (c *Connection) handleReply(h protocol.Header, body []byte) error {
-	if h.Compression == protocol.CompressionCompressed {
-		return &ProtocolException{Message: "compressed replies are not supported in v1"}
+	switch h.Compression {
+	case protocol.CompressionCompressed:
+		plain, err := wire.Decompress(body, c.comm.maxMessageSize)
+		if err != nil {
+			return &ProtocolException{Message: err.Error()}
+		}
+		body = plain
+	case protocol.CompressionNone, protocol.CompressionAccept:
+	default:
+		return &ProtocolException{
+			Message: fmt.Sprintf("invalid compression status %d", h.Compression),
+		}
 	}
 	if len(body) < 5 {
 		return &ProtocolException{Message: fmt.Sprintf("reply body too short: %d", len(body))}

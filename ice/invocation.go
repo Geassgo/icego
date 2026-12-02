@@ -64,16 +64,31 @@ func (p Proxy) Invoke(
 	}
 
 	switch p.mode {
-	case ProxyBatchOneway, ProxyDatagram, ProxyBatchDatagram:
+	case ProxyDatagram, ProxyBatchDatagram:
 		return &ProtocolException{Message: fmt.Sprintf("proxy mode %d is not supported in v1", p.mode)}
-	case ProxyOneway:
+	case ProxyBatchOneway:
 		body, err := encodeRequest(p, 0, operation, mode, encode)
 		if err != nil {
 			return err
 		}
-		return conn.sendMessage(protocol.MsgRequest, body)
+		if len(body) < 4 {
+			return &ProtocolException{Message: "batch request body too short"}
+		}
+		return conn.queueBatch(body[4:])
+	case ProxyOneway:
+		if err := conn.flushBatch(); err != nil {
+			return err
+		}
+		body, err := encodeRequest(p, 0, operation, mode, encode)
+		if err != nil {
+			return err
+		}
+		return conn.sendMessageCompressed(protocol.MsgRequest, body, p.shouldCompress())
 	}
 
+	if err := conn.flushBatch(); err != nil {
+		return err
+	}
 	requestID := conn.nextRequestID()
 	pending := conn.addPending(requestID, operation)
 	defer conn.removePending(requestID)
@@ -82,7 +97,7 @@ func (p Proxy) Invoke(
 	if err != nil {
 		return err
 	}
-	if err := conn.sendMessage(protocol.MsgRequest, body); err != nil {
+	if err := conn.sendMessageCompressed(protocol.MsgRequest, body, p.shouldCompress()); err != nil {
 		return err
 	}
 
