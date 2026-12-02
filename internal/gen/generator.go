@@ -28,8 +28,8 @@
 	})
 	// data 交给 go/format.Source 格式化后写盘
 
-M2 范围：基础类型、struct、enum、exception、sequence、dictionary 与类型化 Proxy。
-class 对象图与 proxy 参数在 M3 实现，此处会记录诊断错误。
+M3 范围：在 M2 基础上补齐 class 对象图（接口 + Data + 嵌入继承）
+与 Proxy 作为参数/返回值的编解码。
 */
 
 package gen
@@ -159,6 +159,7 @@ func (g *Generator) emit() {
 	g.emitSequences()
 	g.emitDictionaries()
 	g.emitStructs()
+	g.emitClasses()
 	g.emitExceptions()
 	g.emitProxies()
 	g.emitRegistry()
@@ -247,7 +248,7 @@ func (g *Generator) emitTypeIDs() {
 
 // goType 返回 IR 类型对应的 Go 类型表达式。
 //
-// 遇到 class 或 proxy 参数时记录错误并回退为占位类型。
+// class 映射为其 Go 接口（保留动态类型），proxy 映射为 ice.Proxy。
 func (g *Generator) goType(t *slice.IRType) string {
 	if t == nil {
 		return "interface{}"
@@ -272,7 +273,6 @@ func (g *Generator) goType(t *slice.IRType) string {
 		case "string":
 			return "string"
 		case "Object":
-			g.diag.Error(diag.Position{}, "proxy parameters and fields are not supported until M3")
 			return "ice.Proxy"
 		case "void":
 			return ""
@@ -286,12 +286,10 @@ func (g *Generator) goType(t *slice.IRType) string {
 			return name
 		case slice.IRDeclException:
 			return "*" + name
-		case slice.IRDeclInterface:
-			g.diag.Errorf(diag.Position{}, "interface type %s as value requires a proxy, not supported until M3", t.Name)
-			return "ice.Proxy"
 		case slice.IRDeclClass:
-			g.diag.Errorf(diag.Position{}, "class type %s requires object graph support (M3)", t.Name)
-			return "*" + name + "Data"
+			return name
+		case slice.IRDeclInterface:
+			return "ice.Proxy"
 		default:
 			g.diag.Errorf(diag.Position{}, "unresolved type %s", t.Name)
 			return name

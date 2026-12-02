@@ -80,8 +80,8 @@ type Communicator struct {
 
 	// exceptions 用户异常元数据表：type ID → 构造函数与字段读取函数。
 	exceptions map[string]ExceptionMeta
-	// values Slice class 元数据表：type ID → 构造函数与字段读取函数。
-	values map[string]ValueMeta
+	// classes Slice class 元数据表：type ID → 构造函数与字段读取函数。
+	classes map[string]ClassMeta
 }
 
 // NewCommunicator 创建 Communicator。
@@ -137,7 +137,7 @@ func NewCommunicator(opts ...Option) (*Communicator, error) {
 		invocationTimeout:  props.GetDuration("Ice.InvocationTimeout", 0),
 		conns:              make(map[string]*Connection),
 		exceptions:         make(map[string]ExceptionMeta),
-		values:             make(map[string]ValueMeta),
+		classes:            make(map[string]ClassMeta),
 	}
 	return c, nil
 }

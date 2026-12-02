@@ -127,6 +127,45 @@ func TestGenerateTypes(t *testing.T) {
 	}
 }
 
+// TestGenerateTree 校验 tree.ice 的 class 对象图与 Proxy 参数生成。
+func TestGenerateTree(t *testing.T) {
+	code, d := generate(t, "../../testdata/slice/tree.ice")
+	if d.HasErrors() {
+		t.Fatalf("gen diagnostics: %s", d)
+	}
+	wants := []string{
+		"package tree",
+		"type Node interface",
+		"ice.Value",
+		"GetLeft() Node",
+		"type NodeData struct",
+		"func NewNode() *NodeData",
+		"func (v *NodeData) IceMarshalSlices(e *ice.Encoder) error",
+		"func (v *NodeData) IceBase(typeID string) ice.Value",
+		"e.WriteClass(v.Left)",
+		"d.ReadClass(&obj.Left, NodeTypeID)",
+		"d.ReadClass(&ret, NodeTypeID)",
+		"type WeightedNode interface",
+		"type WeightedNodeData struct",
+		"NodeData",
+		"func NewWeightedNode() *WeightedNodeData",
+		"v.NodeData.IceMarshalSlices(e)",
+		"v.NodeData.IceBase(typeID)",
+		"type WalkerPrx struct",
+		"func (p *WalkerPrx) SetPeer(ctx context.Context, peer ice.Proxy) error",
+		"func (p *WalkerPrx) Peer(ctx context.Context) (ice.Proxy, error)",
+		"e.WriteProxy(peer)",
+		"d.ReadProxy()",
+		"c.RegisterClass(ice.ClassMeta{",
+		"BaseTypeID: NodeTypeID",
+	}
+	for _, w := range wants {
+		if !strings.Contains(code, w) {
+			t.Fatalf("generated code missing %q\n----\n%s", w, code)
+		}
+	}
+}
+
 // TestGeneratedCodeCompiles 在临时 module 中编译生成代码，确认不导入 internal/*。
 func TestGeneratedCodeCompiles(t *testing.T) {
 	if testing.Short() {
@@ -146,6 +185,7 @@ func TestGeneratedCodeCompiles(t *testing.T) {
 	cases := map[string]string{
 		"demo":      "../../testdata/slice/greeter.ice",
 		"typesdemo": "../../testdata/slice/types.ice",
+		"tree":      "../../testdata/slice/tree.ice",
 	}
 	for pkg, icePath := range cases {
 		code, d := generate(t, icePath)

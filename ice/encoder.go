@@ -39,7 +39,8 @@ import (
 //   - w：底层小端写缓冲；
 //   - version：本次编码使用的版本；
 //   - encapStart/encapActive：当前 Encapsulation 的起始偏移与状态；
-//   - sliceStart/sliceActive：当前 slice 的长度字段偏移与状态。
+//   - sliceStart/sliceActive：当前 slice 的长度字段偏移与状态；
+//   - classStarted/classIDs/classPending/classNextID：当前 Encapsulation 内的 class 实例表。
 type Encoder struct {
 	w *wire.Writer
 
@@ -50,6 +51,15 @@ type Encoder struct {
 
 	sliceStart  int
 	sliceActive bool
+
+	// classStarted 表示本 Encapsulation 内出现过 class 引用（含空引用）。
+	classStarted bool
+	// classIDs 实例 → 实例 ID。
+	classIDs map[Value]int32
+	// classPending 本轮回次待写出的实例。
+	classPending []Value
+	// classNextID 下一个可用实例 ID，从 1 开始。
+	classNextID int32
 }
 
 // NewEncoder 创建一个使用指定编码版本的 Encoder。
@@ -91,6 +101,15 @@ func (e *Encoder) Reset() {
 	e.encapActive = false
 	e.sliceStart = 0
 	e.sliceActive = false
+	e.resetClassState()
+}
+
+// resetClassState 清空当前 Encapsulation 的 class 实例表。
+func (e *Encoder) resetClassState() {
+	e.classStarted = false
+	e.classIDs = make(map[Value]int32)
+	e.classPending = nil
+	e.classNextID = 0
 }
 
 // WriteBool 写入一个 bool（0 或 1）。
@@ -234,15 +253,23 @@ func (e *Encoder) StartEncapsulation(version EncodingVersion) error {
 	}
 	e.encapStart = wire.StartEncapsulation(e.w, version.Major, version.Minor)
 	e.encapActive = true
+	e.resetClassState()
 	return nil
 }
 
 // EndEncapsulation 回填当前 Encapsulation 的 size 字段。
 //
-// size 包含 6 字节头自身；没有活动的 Encapsulation 时返回 MarshalException。
+// 若本 Encapsulation 内出现过 class 引用，会先写出对象表（按轮次），
+// 再回填 size。没有活动的 Encapsulation 时返回 MarshalException。
 func (e *Encoder) EndEncapsulation() error {
 	if !e.encapActive {
 		return marshalf("no active encapsulation")
+	}
+	if e.classStarted {
+		if err := e.writeClassTable(); err != nil {
+			e.encapActive = false
+			return err
+		}
 	}
 	err := wire.EndEncapsulation(e.w, e.encapStart)
 	e.encapActive = false

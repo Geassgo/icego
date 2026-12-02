@@ -15,9 +15,12 @@
   - struct    → type Point struct { X int32; Y int32 }
   - exception → type GreetError struct { ice.UserExceptionBase; Reason string }
                 并实现 Error/IceTypeID
+  - class     → type Node interface { ice.Value; GetName() string; ... }
+                + type NodeData struct + NewNode() + IceMarshalSlices/IceBase
   - const     → const MaxRetries int32 = 3
 
 exception 的字段按 derived → base 顺序读写，保证与 Ice 1.0 编码一致。
+class 通过结构体嵌入表达继承，对象图由运行时按实例 ID 重建。
 */
 
 package gen
@@ -221,6 +224,139 @@ func (g *Generator) emitStructs() {
 		g.emitMarshalMethod(name, s.Fields)
 		g.emitUnmarshalMethod(name, s.Fields)
 	}
+}
+
+// emitClasses 生成 class 的 Go 接口、默认实现与对象图方法。
+//
+// 生成结构：
+//
+//	type Node interface { ice.Value; GetName() string; GetNext() Node }
+//	type NodeData struct { Name string; Next Node }
+//	func NewNode() *NodeData
+//	func (v *NodeData) IceTypeID() string
+//	func (v *NodeData) IceMarshalSlices(e *ice.Encoder) error
+//	func (v *NodeData) IceBase(typeID string) ice.Value
+//
+// 派生类通过嵌入父类 Data 结构体复用字段与方法。
+func (g *Generator) emitClasses() {
+	for _, c := range g.mod.Classes {
+		name := TypeName(c.Name)
+		data := ClassDataName(name)
+		parent := g.classByID(c.Extends)
+
+		g.w.Line("// %s 是 Slice class %s 的接口。", name, c.Name)
+		g.w.Line("type %s interface {", name)
+		g.w.In()
+		if parent == nil {
+			g.w.Line("ice.Value")
+		} else {
+			g.w.Line("%s", TypeName(parent.Name))
+		}
+		for _, f := range c.Fields {
+			g.w.Line("// Get%s 返回 Slice 字段 %s。", Exported(f.Name), f.Name)
+			g.w.Line("Get%s() %s", Exported(f.Name), g.goType(f.Type))
+		}
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+
+		g.w.Line("// %s 是 Slice class %s 的默认实现。", data, c.Name)
+		g.w.Line("type %s struct {", data)
+		g.w.In()
+		if parent != nil {
+			g.w.Line("%s", ClassDataName(TypeName(parent.Name)))
+		}
+		for _, f := range c.Fields {
+			g.w.Line("// %s 对应 Slice 字段 %s。", Exported(f.Name), f.Name)
+			g.w.Line("%s %s", Exported(f.Name), g.goType(f.Type))
+		}
+		g.w.Out()
+		g.w.Line("}")
+		g.w.Blank()
+
+		g.w.Line("// New%s 创建 %s 的空实例。", name, c.Name)
+		g.w.Line("func New%s() *%s { return &%s{} }", name, data, data)
+		g.w.Blank()
+
+		g.w.Line("// IceTypeID 返回 Slice 类型 ID。")
+		g.w.Line("func (v *%s) IceTypeID() string { return %s }", data, TypeIDConstName(name))
+		g.w.Blank()
+
+		g.emitMarshalSlices(c, data, parent)
+		g.emitIceBase(c, data, name, parent)
+
+		for _, f := range c.Fields {
+			g.w.Line("// Get%s 返回字段 %s。", Exported(f.Name), f.Name)
+			g.w.Line("func (v *%s) Get%s() %s { return v.%s }",
+				data, Exported(f.Name), g.goType(f.Type), Exported(f.Name))
+			g.w.Blank()
+		}
+	}
+}
+
+// emitMarshalSlices 生成 class 的 IceMarshalSlices 方法。
+//
+// 顺序为：类型 ID 标记 + 本层 slice + 父类 slice 链。
+func (g *Generator) emitMarshalSlices(c *slice.IRClass, data string, parent *slice.IRClass) {
+	g.w.Line("// IceMarshalSlices 按 derived → base 顺序写入 slice。")
+	g.w.Line("func (v *%s) IceMarshalSlices(e *ice.Encoder) error {", data)
+	g.w.In()
+	g.w.Line("if err := e.WriteBool(false); err != nil {")
+	g.w.In()
+	g.w.Line("return err")
+	g.w.Out()
+	g.w.Line("}")
+	g.w.Line("if err := e.StartSlice(%s); err != nil {", TypeIDConstName(TypeName(c.Name)))
+	g.w.In()
+	g.w.Line("return err")
+	g.w.Out()
+	g.w.Line("}")
+	for _, f := range c.Fields {
+		g.emitWriteValue(f.Type, "v."+Exported(f.Name))
+	}
+	g.w.Line("if err := e.EndSlice(); err != nil {")
+	g.w.In()
+	g.w.Line("return err")
+	g.w.Out()
+	g.w.Line("}")
+	if parent != nil {
+		g.w.Line("return v.%s.IceMarshalSlices(e)", ClassDataName(TypeName(parent.Name)))
+	} else {
+		g.w.Line("return nil")
+	}
+	g.w.Out()
+	g.w.Line("}")
+	g.w.Blank()
+}
+
+// emitIceBase 生成 class 的 IceBase 方法，用于按类型 ID 定位嵌入基类。
+func (g *Generator) emitIceBase(c *slice.IRClass, data, name string, parent *slice.IRClass) {
+	g.w.Line("// IceBase 返回类型 ID 对应的嵌入基类值；不存在时返回 nil。")
+	g.w.Line("func (v *%s) IceBase(typeID string) ice.Value {", data)
+	g.w.In()
+	g.w.Line("if typeID == %s {", TypeIDConstName(name))
+	g.w.In()
+	g.w.Line("return v")
+	g.w.Out()
+	g.w.Line("}")
+	if parent != nil {
+		g.w.Line("return v.%s.IceBase(typeID)", ClassDataName(TypeName(parent.Name)))
+	} else {
+		g.w.Line("return nil")
+	}
+	g.w.Out()
+	g.w.Line("}")
+	g.w.Blank()
+}
+
+// classByID 按全局声明 ID 查找 class IR。
+func (g *Generator) classByID(id int) *slice.IRClass {
+	for _, c := range g.mod.Classes {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
 }
 
 // emitExceptions 生成 exception 声明与编解码方法。

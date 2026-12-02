@@ -92,6 +92,11 @@ func TypeIDConstName(typeName string) string {
 	return typeName + "TypeID"
 }
 
+// ClassDataName 返回 class 默认实现结构体名，形如 "NodeData"。
+func ClassDataName(typeName string) string {
+	return typeName + "Data"
+}
+
 // PrxName 返回 Proxy 类型名，形如 "GreeterPrx"。
 func PrxName(ifaceTypeName string) string {
 	return ifaceTypeName + "Prx"

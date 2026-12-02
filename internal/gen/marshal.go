@@ -18,7 +18,8 @@
   - struct、顶层 sequence/dictionary → 调用其 IceMarshal/IceUnmarshal；
   - exception → 指针类型，先分配再读；
   - 匿名 sequence/dictionary → 内联长度前缀与循环；
-  - class 与 proxy 值在 M2 记录诊断错误。
+  - class → WriteClass / ReadClass（接口字段，保留动态类型）；
+  - interface/Object → WriteProxy / ReadProxy。
 */
 
 package gen
@@ -79,6 +80,10 @@ func (g *Generator) emitWriteValue(t *slice.IRType, expr string) {
 	}
 	switch t.Kind {
 	case slice.IRTypeBuiltin:
+		if t.Name == "Object" {
+			g.emitErrGuard("e.WriteProxy(" + expr + ")")
+			return
+		}
 		if m := builtinWriter(t.Name); m != "" {
 			g.emitErrGuard("e." + m + "(" + expr + ")")
 			return
@@ -91,9 +96,9 @@ func (g *Generator) emitWriteValue(t *slice.IRType, expr string) {
 		case slice.IRDeclStruct, slice.IRDeclException, slice.IRDeclSequence, slice.IRDeclDictionary:
 			g.emitErrGuard(expr + ".IceMarshal(e)")
 		case slice.IRDeclClass:
-			g.diag.Errorf(diag.Position{}, "class type %s requires object graph support (M3)", t.Name)
+			g.emitErrGuard("e.WriteClass(" + expr + ")")
 		case slice.IRDeclInterface:
-			g.diag.Errorf(diag.Position{}, "interface value %s requires proxy support (M3)", t.Name)
+			g.emitErrGuard("e.WriteProxy(" + expr + ")")
 		default:
 			g.diag.Errorf(diag.Position{}, "unresolved type %s", t.Name)
 		}
@@ -126,6 +131,10 @@ func (g *Generator) emitReadValue(t *slice.IRType, expr string) {
 	}
 	switch t.Kind {
 	case slice.IRTypeBuiltin:
+		if t.Name == "Object" {
+			g.emitAssignGuard(expr, "d.ReadProxy()")
+			return
+		}
 		if m := builtinReader(t.Name); m != "" {
 			g.emitAssignGuard(expr, "d."+m+"()")
 			return
@@ -148,9 +157,11 @@ func (g *Generator) emitReadValue(t *slice.IRType, expr string) {
 			g.w.Line("%s = &%s{}", expr, name)
 			g.emitErrGuard(expr + ".IceUnmarshal(d)")
 		case slice.IRDeclClass:
-			g.diag.Errorf(diag.Position{}, "class type %s requires object graph support (M3)", t.Name)
+			// 直接传字段/元素地址：负数引用的回填发生在 EndEncapsulation，
+			// 只有指向真实存储位置才能在稍后正确回填（支持前向引用与环）。
+			g.emitErrGuard(fmt.Sprintf("d.ReadClass(&%s, %s)", expr, TypeIDConstName(TypeName(t.Name))))
 		case slice.IRDeclInterface:
-			g.diag.Errorf(diag.Position{}, "interface value %s requires proxy support (M3)", t.Name)
+			g.emitAssignGuard(expr, "d.ReadProxy()")
 		default:
 			g.diag.Errorf(diag.Position{}, "unresolved type %s", t.Name)
 		}

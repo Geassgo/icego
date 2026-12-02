@@ -206,6 +206,7 @@ func (p Proxy) decodeReply(status byte, payload []byte, decode func(*Decoder) er
 	switch status {
 	case protocol.ReplyOk:
 		d := NewDecoder(payload, p.encoding)
+		d.SetCommunicator(p.comm)
 		ver, err := d.StartEncapsulation()
 		if err != nil {
 			return err
@@ -241,6 +242,7 @@ func (p Proxy) decodeReply(status byte, payload []byte, decode func(*Decoder) er
 // 否则返回 UnknownUserException（Reason 为类型 ID）。
 func (p Proxy) decodeUserException(payload []byte) error {
 	d := NewDecoder(payload, p.encoding)
+	d.SetCommunicator(p.comm)
 	if _, err := d.StartEncapsulation(); err != nil {
 		return &UnknownUserException{Reason: "invalid user exception payload"}
 	}

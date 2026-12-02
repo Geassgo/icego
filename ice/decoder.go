@@ -21,6 +21,8 @@ Decoder 负责从 Ice 1.0 字节流中读取数据，支持：
 package ice
 
 import (
+	"reflect"
+
 	"github.com/Geassgo/icego/internal/wire"
 )
 
@@ -40,7 +42,9 @@ const (
 //   - maxStringSize：字符串最大字节数；
 //   - maxSequenceSize：序列/字典最大元素数；
 //   - encapEnd/encapActive：当前 Encapsulation 的结束位置与状态；
-//   - sliceEnd/sliceActive：当前 slice 的结束位置与状态。
+//   - sliceEnd/sliceActive：当前 slice 的结束位置与状态；
+//   - comm：用于查找 class 元数据的 Communicator，可为 nil；
+//   - classExpected/classInstances/classPatches/classTypeIDs：当前 Encapsulation 的 class 解码状态。
 type Decoder struct {
 	r *wire.Reader
 
@@ -53,6 +57,17 @@ type Decoder struct {
 
 	sliceEnd    int
 	sliceActive bool
+
+	// comm 提供 class 元数据查找；为 nil 时所有 class 类型都视为未知。
+	comm *Communicator
+	// classExpected 表示本 Encapsulation 内出现过 ReadClass（含空引用）。
+	classExpected bool
+	// classInstances 已实例化的对象：实例 ID → 值。
+	classInstances map[int32]Value
+	// classPatches 待回填的引用：实例 ID → 目标接口字段。
+	classPatches map[int32][]reflect.Value
+	// classTypeIDs 本 Encapsulation 的类型 ID 压缩表（1-based）。
+	classTypeIDs []string
 }
 
 // NewDecoder 使用默认安全上限创建解码器。
@@ -92,6 +107,22 @@ func NewDecoderWithLimits(
 		maxStringSize:   maxStringSize,
 		maxSequenceSize: maxSequenceSize,
 	}
+}
+
+// SetCommunicator 绑定 Communicator，用于查找 class/异常元数据。
+//
+// 直接解码 class 数据（不经过 Proxy 调用）时需要调用本方法；
+// Proxy 回复解码会自动绑定其 Communicator。
+func (d *Decoder) SetCommunicator(c *Communicator) {
+	d.comm = c
+}
+
+// resetClassState 清空当前 Encapsulation 的 class 解码状态。
+func (d *Decoder) resetClassState() {
+	d.classExpected = false
+	d.classInstances = make(map[int32]Value)
+	d.classPatches = make(map[int32][]reflect.Value)
+	d.classTypeIDs = nil
 }
 
 // Version 返回当前解码版本。
@@ -286,15 +317,21 @@ func (d *Decoder) StartEncapsulation() (EncodingVersion, error) {
 	}
 	d.encapEnd = end
 	d.encapActive = true
+	d.resetClassState()
 	return EncodingVersion{Major: major, Minor: minor}, nil
 }
 
 // EndEncapsulation 结束当前 Encapsulation。
 //
+// 若本次解码出现过 class 引用，会先读取对象表并回填引用；
 // 若载荷尚未读完，会跳过剩余字节；若已越界则返回 UnmarshalException。
 func (d *Decoder) EndEncapsulation() error {
 	if !d.encapActive {
 		return unmarshalf("no active encapsulation")
+	}
+	if err := d.readClassTable(); err != nil {
+		d.encapActive = false
+		return err
 	}
 	pos := d.r.Position()
 	if pos > d.encapEnd {
